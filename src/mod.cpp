@@ -1,4 +1,5 @@
 #include "fh2mod.h"
+#include "selector.h"
 
 #include <windows.h>
 
@@ -177,6 +178,7 @@ DWORD WINAPI check_game(LPVOID) {
     }
 
     platform->log(mod, "The FH2 game image was verified.");
+    install_selector(*platform, mod, image);
 #if PIMP_MY_BULBS_TRACE
     install_probes(image);
 #endif
@@ -195,7 +197,7 @@ FH2MOD_EXPORT int fh2mod_init(const FH2ModApi* api) {
     info.name = "FH2 Pimp My Bulbs";
     info.version = PIMP_MY_BULBS_VERSION;
     info.platform_version = minimum_platform;
-    info.description = "Development build for Paint Car headlight and taillight colour.";
+    info.description = "Development selectors for Paint Car headlight and taillight colour.";
     info.offline_only = 1;
     mod = api->register_mod(&info);
     if (!mod) return 0;
