@@ -6,6 +6,10 @@ Add **Paint Headlights** and **Paint Taillights** to **Design Editor → Paint C
 
 Each tile opens the standard solid-colour picker with a **Factory Colour** choice. A single selection sets both the lit lamp surface and the light cast by that lamp group. Front and rear selections are independent. Changing a swatch previews both effects together. Confirming the picker keeps the selection in the current editor session. Back cancels the current picker preview. Saving the design commits both selections through the normal save action. Discarding the editor session restores the last saved selections. Factory Colour restores the vehicle's original lighting for that group.
 
+### Lamp glass tint
+
+Add **Tint Headlight Glass** and **Tint Taillight Glass** after the two lamp-colour tiles. Use the same colour and tint controls as window tint, with distinct front and rear lens icons. The rear option includes the centre brake-light lens on vehicles equipped with one. Preview and reset the lens materials independently of the bulb and beam colours. Store both glass selections with the owned car and preserve the glass materials on other vehicles.
+
 ## Lighting and persistence
 
 - Apply the headlight colour to the active headlamp emitters and their projected beams, including any low and high beam variants the car uses. Apply the taillight colour to the tail and brake emitters and the rear light spill the game already renders. Preserve brake intensity changes. On vehicles with a shared rear emitter, keep signalling and reverse functions distinct and restore the appropriate tint when the emitter returns to tail or brake duty.

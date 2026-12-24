@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -77,6 +78,8 @@ std::atomic<unsigned> reported_shared_glow{0};
 thread_local void* last_tinted_system = nullptr;
 std::mutex garage_mutex;
 std::map<CarKey, bulbs::Lighting> garage_colours;
+std::optional<bulbs::LightingStore> lighting_store;
+std::uint64_t saved_profile = 0;
 std::uintptr_t garage_profile = 0;
 unsigned garage_id = 0;
 std::atomic<std::uintptr_t> driven_car{0};
@@ -166,6 +169,32 @@ CarKey current_key(std::uintptr_t car) {
     if (!garage_profile || !garage_id || !car || !read(car + car_model_offset, model) ||
         !model || model >= 100000) return {};
     return {garage_profile, garage_id, model};
+}
+
+bulbs::GarageKey storage_key(const CarKey& key) {
+    const auto [profile, vehicle, model] = key;
+    return {saved_profile, (std::uint64_t{vehicle} << 32) | model};
+}
+
+std::uint64_t local_save_profile(const std::filesystem::path& directory) {
+    // The local player slot contains a User_<hex ID> container alongside liveries and photos.
+    // A single user container identifies the local profile without reading game save contents.
+    const auto slot = directory / "data" / "titles" / "1A96545B" / "saves" / "player-1";
+    std::error_code error;
+    std::uint64_t profile = 0;
+    for (auto entry = std::filesystem::directory_iterator(slot, error);
+         !error && entry != std::filesystem::directory_iterator{}; entry.increment(error)) {
+        if (!entry->is_directory(error)) continue;
+        const auto name = entry->path().filename().u8string();
+        if (name.compare(0, 5, "User_") != 0) continue;
+        const char* end = name.data() + name.size();
+        std::uint64_t candidate = 0;
+        const auto id = std::from_chars(name.data() + 5, end, candidate, 16);
+        if (id.ec != std::errc{} || id.ptr != end || !candidate) continue;
+        if (profile) return 0;
+        profile = candidate;
+    }
+    return error ? 0 : profile;
 }
 
 unsigned read_garage(void* holder) {
@@ -413,6 +442,11 @@ bool install_beam_preview(const FH2ModApi& api, FH2Mod* handle, const void* imag
     platform = &api;
     mod = handle;
     base = reinterpret_cast<std::uintptr_t>(image);
+    if (api.azimuth_dir && *api.azimuth_dir) {
+        const std::filesystem::path directory(api.azimuth_dir);
+        saved_profile = local_save_profile(directory);
+        if (saved_profile) lighting_store.emplace(directory / "fh2-mods" / "PimpMyBulbs" / "garage-colours");
+    }
     constexpr unsigned char upload_bytes[]{0x40, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55};
     constexpr unsigned char glow_upload_bytes[]{0x4C, 0x8B, 0xDC, 0x49, 0x89, 0x5B, 0x20, 0x49, 0x89, 0x53, 0x10};
     constexpr unsigned char garage_bytes[]{0x40, 0x53, 0x48, 0x83, 0xEC, 0x40, 0x48, 0xC7};
@@ -470,25 +504,34 @@ void set_beam_preview(std::uintptr_t context, std::uintptr_t car, const bulbs::L
 
 bulbs::Lighting confirmed_car_colours(std::uintptr_t car) {
     std::lock_guard lock(garage_mutex);
-    const auto found = garage_colours.find(current_key(car));
-    return found == garage_colours.end() ? bulbs::Lighting{} : found->second;
+    const auto key = current_key(car);
+    if (key == CarKey{}) return {};
+    const auto found = garage_colours.find(key);
+    if (found != garage_colours.end()) return found->second;
+    const auto saved = lighting_store ? lighting_store->load(storage_key(key)) : bulbs::Lighting{};
+    return garage_colours.emplace(key, saved).first->second;
 }
 
 void remember_car_colours(std::uintptr_t car, const bulbs::Lighting& colours) {
     bool associated = false;
+    bool saved = false;
     {
         std::lock_guard lock(garage_mutex);
         const auto key = current_key(car);
         if (key != CarKey{}) {
-            if (colours.front || colours.rear) garage_colours[key] = colours;
-            else garage_colours.erase(key);
+            garage_colours[key] = colours;
+            saved = lighting_store && lighting_store->save(storage_key(key), colours);
             reported_driving = false;
             associated = true;
         }
     }
-    platform->log(mod, associated
-        ? "Updated the lamp colours for the active owned garage vehicle."
-        : "Kept the lamp colours in the editor because the active garage vehicle was not identified.");
+    if (saved) {
+        platform->log(mod, "Saved the lamp colours for the active owned garage vehicle.");
+    } else if (associated) {
+        platform->log(mod, "Applied the lamp colours for this session. They could not be saved to the local profile.");
+    } else {
+        platform->log(mod, "Kept the lamp colours in the editor because the active garage vehicle was not identified.");
+    }
 }
 
 void clear_beam_preview() {

@@ -6,7 +6,9 @@ The development build appends **PAINT HEADLIGHTS** and **PAINT TAILLIGHTS** afte
 
 Swatch focus previews projected beam and bulb glow colour on the editor vehicle. The renderer temporarily tints only presets used exclusively by the selected vehicle's corresponding lamp records. Rear recolouring covers mapped stock tail and brake channels, including sequential brake and combined tail/brake channels. The game still controls brightness, and shared turn-signal and reverse channels keep their stock colours. Confirming associates the colour pair with the current owned garage vehicle when the native garage ID is available. The same pair can then be applied in free roam, Photo Mode and the pause menu, and restored when the same vehicle reopens in the editor. Back restores the last confirmed pair. The light switch returns to its prior setting when the picker closes. Free-roam activation and daylight thresholds follow the stock game. Bulb glow is the game's dynamic halo and lens flare effect. Some vehicles also have baked lamp colours in their materials.
 
-Photo Mode keeps the last driven owned car eligible for tinting during its native scene updates, when physics and the normal car update are paused. Lamp-surface recolouring and persistence across restarts remain pending.
+Photo Mode keeps the last driven owned car eligible for tinting during its native scene updates, when physics and the normal car update are paused. Confirmed lamp colours are saved under the mod's own data directory and restored across sessions for the local player. Records use the identifier of the single user container in Azimuth's player slot, the owned garage ID and the car model. If the local player slot cannot be identified, colours are available for the current session.
+
+Headlight and taillight glass tint icons are designed. The glass controls still require a verified per-vehicle material update. The rear option is intended to include the centre brake-light lens where present.
 
 Headlights use the stock bonnet camera. Taillights use the stock rear-wing camera. These are selected on tile focus and reapplied after the colour palette opens.
 
