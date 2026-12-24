@@ -113,6 +113,9 @@ void sync_editor(std::uintptr_t scene) {
     editor_context = context;
     editor_car = car;
     confirmed = confirmed_car_colours(car);
+#if PIMP_MY_BULBS_TRACE
+    log_editor_glass_models(car);
+#endif
 }
 
 void focus_camera(void* manager, const char* name) {

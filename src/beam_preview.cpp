@@ -6,12 +6,14 @@
 #include <array>
 #include <atomic>
 #include <charconv>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <map>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <tuple>
 
 namespace {
@@ -157,6 +159,55 @@ bool find_renderer(std::uintptr_t vehicle, std::uintptr_t& result) {
     std::uintptr_t table = 0;
     return read(proxy, table) && table == base + 0x2EBEF68 &&
            read(proxy + 8, result) && valid_renderer(result);
+}
+
+enum class GlassModel { front, rear, centre_brake, other };
+
+GlassModel glass_model(std::uintptr_t model) {
+    std::uintptr_t table = 0;
+    struct GameString {
+        std::array<char, 16> storage;
+        std::size_t length, capacity;
+    } path{};
+    if (!read(model, table) || table != base + 0x2EA8B68 ||
+        !read(model + 8, path) || !path.length || path.length > 255 ||
+        path.capacity < path.length || path.capacity < 16) return GlassModel::other;
+
+    std::uintptr_t chars = 0;
+    std::memcpy(&chars, path.storage.data(), sizeof(chars));
+    std::array<char, 256> buffer{};
+    SIZE_T size = 0;
+    if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(chars),
+                           buffer.data(), path.length, &size) || size != path.length) return GlassModel::other;
+
+    for (std::size_t i = 0; i < path.length; ++i) {
+        buffer[i] = buffer[i] == '\\' ? '/' : static_cast<char>(std::tolower(static_cast<unsigned char>(buffer[i])));
+    }
+    const std::string_view model_path(buffer.data(), path.length);
+    const auto slash = model_path.find_last_of('/');
+    if (slash == std::string_view::npos) return GlassModel::other;
+    const auto name = model_path.substr(slash + 1);
+    const auto separator = name.find_first_of("_.");
+    const auto part = name.substr(0, separator);
+    if (model_path.find("/primarylights/") != std::string_view::npos &&
+        (part == "glasslhl" || part == "glassrhl")) return GlassModel::front;
+    if (model_path.find("/secondarylights/") == std::string_view::npos) return GlassModel::other;
+    if (part == "glassctl" || part == "glasschmsl") return GlassModel::centre_brake;
+    if (part == "glassltl" || part == "glassrtl" || part == "glasstaillightcustom") return GlassModel::rear;
+    return GlassModel::other;
+}
+
+std::uintptr_t model_list_head(std::uintptr_t part) {
+    std::uintptr_t table = 0, list_getter = 0, head = 0;
+    if (!read(part, table) || !read(table + 0x38, list_getter)) return 0;
+    // Both accessors are leaf functions. Follow only the two verified
+    // list layouts without invoking a game virtual function on the UI thread.
+    if (list_getter == base + 0x11940A0) read(part + 0x98, head);
+    if (list_getter == base + 0x11940D0) {
+        std::uintptr_t active = 0;
+        if (read(part + 0xA0, active) && active) read(active + 8, head);
+    }
+    return head;
 }
 
 bool player_car(std::uintptr_t car) {
@@ -510,6 +561,29 @@ bulbs::Lighting confirmed_car_colours(std::uintptr_t car) {
     if (found != garage_colours.end()) return found->second;
     const auto saved = lighting_store ? lighting_store->load(storage_key(key)) : bulbs::Lighting{};
     return garage_colours.emplace(key, saved).first->second;
+}
+
+void log_editor_glass_models(std::uintptr_t car) {
+    std::uintptr_t presentation = 0, asset = 0;
+    Range parts{};
+    if (!find_renderer(car, presentation) || !read(presentation + 0x1278, asset) ||
+        !read(asset + 0x340, parts) || !parts.valid(sizeof(std::uintptr_t), 64)) return;
+
+    std::array<unsigned, 4> count{};
+    for (auto entry = parts.start; entry < parts.end; entry += sizeof(std::uintptr_t)) {
+        std::uintptr_t part = 0, node = 0;
+        if (!read(entry, part)) continue;
+        const auto head = model_list_head(part);
+        if (!head || !read(head, node)) continue;
+        for (unsigned i = 0; node && node != head && i < 256; ++i) {
+            std::uintptr_t model = 0;
+            if (read(node + 0x10, model)) ++count[static_cast<std::size_t>(glass_model(model))];
+            if (!read(node, node)) break;
+        }
+    }
+    const auto message = "Editor lens models resolved. Front " + std::to_string(count[0]) +
+        ", rear " + std::to_string(count[1]) + ", centre brake " + std::to_string(count[2]) + ".";
+    platform->log(mod, message.c_str());
 }
 
 void remember_car_colours(std::uintptr_t car, const bulbs::Lighting& colours) {

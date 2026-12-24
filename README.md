@@ -8,7 +8,7 @@ Swatch focus previews projected beam and bulb glow colour on the editor vehicle.
 
 Photo Mode keeps the last driven owned car eligible for tinting during its native scene updates, when physics and the normal car update are paused. Confirmed lamp colours are saved under the mod's own data directory and restored across sessions for the local player. Records use the identifier of the single user container in Azimuth's player slot, the owned garage ID and the car model. If the local player slot cannot be identified, colours are available for the current session.
 
-Headlight and taillight glass tint icons are designed. The glass controls still require a verified per-vehicle material update. The rear option is intended to include the centre brake-light lens where present.
+Headlight and taillight glass tint icons are designed. With diagnostic probes enabled, opening Paint Car logs how many front, rear and centre brake-light lens models were found in the active car's scene. The glass controls still require a verified per-vehicle material update.
 
 Headlights use the stock bonnet camera. Taillights use the stock rear-wing camera. These are selected on tile focus and reapplied after the colour palette opens.
 
