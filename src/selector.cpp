@@ -113,6 +113,7 @@ void sync_editor(std::uintptr_t scene) {
     editor_context = context;
     editor_car = car;
     confirmed = confirmed_car_colours(car);
+    set_beam_preview(context, car, confirmed);
 #if PIMP_MY_BULBS_TRACE
     log_editor_glass_models(car);
 #endif
