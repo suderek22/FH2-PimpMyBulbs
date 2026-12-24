@@ -4,7 +4,9 @@ See the [specification](SPECIFICATION.md) for the Paint Car feature and acceptan
 
 The development build appends **PAINT HEADLIGHTS** and **PAINT TAILLIGHTS** after the six stock Paint Car tiles. Each tile has a dedicated lamp icon and opens the game's wheel-style Colour Select palette. The lamp actions intercept stock swatch preview and confirmation so those actions target lamp colours instead of wheel paint.
 
-Swatch focus previews projected beam colour on the editor vehicle. The renderer temporarily tints only presets used exclusively by the selected vehicle's corresponding lamp records. Rear recolouring requires a mapped stock tail light beam. Confirming retains the colour pair for the current editor vehicle. Back restores the last confirmed pair, and changing the editor vehicle clears the pair. The light switch returns to its prior setting when the picker closes. Lamp-surface recolouring, brake-light coverage and garage persistence remain pending.
+Swatch focus previews projected beam colour on the editor vehicle. The renderer temporarily tints only presets used exclusively by the selected vehicle's corresponding lamp records. Rear recolouring requires a mapped stock tail light beam. Confirming associates the colour pair with the current owned garage vehicle when the native garage ID is available. The same pair can then be applied to the driven instance and restored when the same vehicle reopens in the editor. Back restores the last confirmed pair. The light switch returns to its prior setting when the picker closes. Free-roam activation and daylight thresholds follow the stock game. Lamp-surface recolouring, brake-light coverage and persistence across restarts remain pending.
+
+Headlights use the stock bonnet camera. Taillights use the stock rear-wing camera. These are selected on tile focus and reapplied after the colour palette opens.
 
 The tile labels use the active game text language through Platform API 10. The labels ship in all 16 player locales and use native wide strings in Paint Car.
 

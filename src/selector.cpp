@@ -27,6 +27,9 @@ constexpr std::uintptr_t swatch_confirm_rva = 0xD36910;
 constexpr std::uintptr_t current_swatch_rva = 0xD29360;
 constexpr std::uintptr_t picker_destroy_rva = 0xAFA1C0;
 constexpr std::uintptr_t picker_ready_rva = 0xD3AC88;
+constexpr std::uintptr_t camera_call_rva = 0xD4A49B;
+constexpr std::uintptr_t camera_manager_rva = 0x34E4588;
+constexpr std::uintptr_t set_camera_rva = 0xB693E0;
 constexpr unsigned wheel_part = 13;
 constexpr unsigned first_custom_part = 0x504D4200;
 
@@ -34,11 +37,12 @@ struct Tile {
     const char* id;
     const char* label;
     const char* icon;
+    const char* camera;
 };
 
 std::array<Tile, 2> tiles{{
-    {"PimpMyBulbs_Headlights", "PAINT HEADLIGHTS", "GAME:\\Media\\UI\\Textures\\Data_Bound\\PimpMyBulbs\\headlights.swatchbin"},
-    {"PimpMyBulbs_Taillights", "PAINT TAILLIGHTS", "GAME:\\Media\\UI\\Textures\\Data_Bound\\PimpMyBulbs\\taillights.swatchbin"},
+    {"PimpMyBulbs_Headlights", "PAINT HEADLIGHTS", "GAME:\\Media\\UI\\Textures\\Data_Bound\\PimpMyBulbs\\headlights.swatchbin", "LiveryPaintMenu_Hood"},
+    {"PimpMyBulbs_Taillights", "PAINT TAILLIGHTS", "GAME:\\Media\\UI\\Textures\\Data_Bound\\PimpMyBulbs\\taillights.swatchbin", "LiveryPaintMenu_Wing"},
 }};
 
 using Factory = void** (*)(void**, const unsigned*, const char*, const unsigned char*, void**);
@@ -51,6 +55,7 @@ using SelectPart = void (*)(void*, unsigned, unsigned char, void**);
 using Focus = void (*)(void*, void*);
 using SceneAction = void (*)(void*);
 using CurrentSwatch = void** (*)(void*, void**);
+using SetCamera = void (*)(void*, const char*);
 
 const FH2ModApi* platform = nullptr;
 FH2Mod* mod = nullptr;
@@ -59,6 +64,7 @@ void* select_original = nullptr;
 void* focus_original = nullptr;
 void* confirm_original = nullptr;
 void* destroy_original = nullptr;
+void* camera_original = nullptr;
 void* active_picker = nullptr;
 std::uintptr_t active_context = 0;
 std::uintptr_t preview_car = 0;
@@ -106,7 +112,20 @@ void sync_editor(std::uintptr_t scene) {
     clear_beam_preview();
     editor_context = context;
     editor_car = car;
-    confirmed = {};
+    confirmed = confirmed_car_colours(car);
+}
+
+void focus_camera(void* manager, const char* name) {
+    const auto original = reinterpret_cast<SetCamera>(camera_original);
+    if (name) {
+        for (const auto& tile : tiles) {
+            if (std::strcmp(name, tile.id) == 0) {
+                original(manager, tile.camera);
+                return;
+            }
+        }
+    }
+    original(manager, name);
 }
 
 void append_tiles(FH2Context* ctx, void*) {
@@ -213,6 +232,10 @@ void picker_ready(FH2Context* ctx, void*) {
         headlights_forced = true;
     }
     set_beam_preview(context, preview_car, confirmed);
+    void* manager = nullptr;
+    if (camera_original && read(base + camera_manager_rva, manager) && manager) {
+        reinterpret_cast<SetCamera>(camera_original)(manager, tiles[active_group].camera);
+    }
     platform->log(mod, "Opened the native Paint Car colour palette for the lamp tile.");
 }
 
@@ -248,6 +271,7 @@ void confirm_swatch(void* scene) {
     if (!read_swatch(scene, colour)) return;
     if (active_group == 0) confirmed.front = colour;
     else confirmed.rear = colour;
+    remember_car_colours(editor_car, confirmed);
     if (colour) {
         char message[128];
         std::snprintf(message, sizeof(message), "%s native palette confirmed RGB %u, %u, %u.",
@@ -285,7 +309,8 @@ void select_part(void* scene, unsigned part, unsigned char flag, void** payload)
 
 void install_selector(const FH2ModApi& api, FH2Mod* handle, const void* image) {
     constexpr auto hook_size = offsetof(FH2ModApi, hook_instruction) + sizeof(api.hook_instruction);
-    if (api.size < hook_size || !api.hook_function || !api.hook_instruction || !api.enable_hooks) return;
+    if (api.size < hook_size || !api.hook_function || !api.hook_instruction ||
+        !api.hook_call || !api.enable_hooks) return;
     base = reinterpret_cast<std::uintptr_t>(image);
     platform = &api;
     mod = handle;
@@ -307,6 +332,8 @@ void install_selector(const FH2ModApi& api, FH2Mod* handle, const void* image) {
         !match(current_swatch_rva, {0x48, 0x89, 0x54, 0x24, 0x10, 0x53, 0x55}) ||
         !match(picker_destroy_rva, {0x48, 0x89, 0x4C, 0x24, 0x08, 0x57}) ||
         !match(picker_ready_rva, {0x90, 0x48, 0x8B, 0x4D, 0xD0}) ||
+        !match(camera_call_rva, {0xE8, 0x40, 0xEF, 0xE1, 0xFF}) ||
+        !match(set_camera_rva, {0x48, 0x8B, 0xC4, 0x57, 0x48, 0x83, 0xEC, 0x60}) ||
         !match(0xF74EE0, {0x88, 0x91, 0xA1, 0x51, 0, 0, 0xC3})) {
         api.log(handle, "The native palette was disabled because its game code could not be verified.");
         return;
@@ -321,6 +348,8 @@ void install_selector(const FH2ModApi& api, FH2Mod* handle, const void* image) {
         !hook("Lamp palette swatch focus", swatch_focus_rva, focus_swatch, &focus_original) ||
         !hook("Lamp palette confirmation", swatch_confirm_rva, confirm_swatch, &confirm_original) ||
         !hook("Lamp palette lifetime", picker_destroy_rva, destroy_picker, &destroy_original) ||
+        !api.hook_call(handle, "Paint Car lamp camera", game_function<void*>(camera_call_rva),
+                       reinterpret_cast<void*>(focus_camera), &camera_original) ||
         !api.hook_instruction(handle, "Lamp palette initialized",
                               game_function<void*>(picker_ready_rva), picker_ready, nullptr) ||
         !api.hook_instruction(handle, "Paint Car lamp tile append",
