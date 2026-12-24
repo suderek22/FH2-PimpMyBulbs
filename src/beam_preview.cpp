@@ -14,15 +14,16 @@
 namespace {
 
 constexpr std::uintptr_t upload_rva = 0x10F6C40;
+constexpr std::uintptr_t glow_upload_rva = 0x10F6970;
 constexpr std::uintptr_t garage_getter_rva = 0x2DCAB0;
 constexpr std::uintptr_t car_update_site_rva = 0x2A9436;
 constexpr std::uintptr_t photo_update_site_rva = 0xDCF3EA;
+constexpr std::uintptr_t pause_update_site_rva = 0xDCE672;
 constexpr std::uintptr_t car_model_offset = 0x118;
 constexpr std::uintptr_t car_kind_offset = 0x4D08;
 constexpr ULONGLONG vehicle_update_window_ms = 1500;
-constexpr ULONGLONG photo_entry_window_ms = 5000;
-constexpr std::size_t beam_stride = 0x40;
-constexpr std::size_t preset_stride = 0xC0;
+constexpr ULONGLONG menu_entry_window_ms = 5000;
+constexpr std::size_t light_stride = 0x40;
 constexpr std::size_t mapping_stride = 24;
 constexpr unsigned invalid_index = ~0u;
 
@@ -39,6 +40,16 @@ struct PresetChange {
     bool mixed_groups;
 };
 
+struct LightLayout {
+    std::size_t manager, mapping, records, presets, stride;
+    std::size_t preset_index, colour, daylight, users;
+    unsigned preset_index_mask;
+};
+
+constexpr LightLayout beam_layout{8, 0, 0, 0x38, 0xC0, 0x30, 0x50, 0x9C, 0x30, invalid_index};
+// GlowColour is copied from the parsed glow descriptor into the native preset.
+constexpr LightLayout glow_layout{0x18, 4, 0x678, 0x6B0, 0x120, 0xC, 0x10, 0x44, 0xEC, 0x7FFF};
+
 using Upload = void (*)(void*, void*);
 using GarageGetter = unsigned (*)(void*);
 using CarKey = std::tuple<std::uintptr_t, unsigned, unsigned>;
@@ -47,6 +58,7 @@ const FH2ModApi* platform = nullptr;
 FH2Mod* mod = nullptr;
 std::uintptr_t base = 0;
 void* original_upload = nullptr;
+void* original_glow_upload = nullptr;
 void* original_garage_getter = nullptr;
 std::atomic<std::uintptr_t> renderer{0};
 std::atomic<std::uintptr_t> renderer_asset{0};
@@ -55,6 +67,7 @@ std::atomic<std::uintptr_t> editor_car{0};
 constexpr std::uint64_t no_colours = ~std::uint64_t{0};
 std::atomic<std::uint64_t> packed_colours{no_colours};
 std::atomic<unsigned> reported{0};
+std::atomic<unsigned> reported_glow{0};
 thread_local void* last_tinted_system = nullptr;
 std::mutex garage_mutex;
 std::map<CarKey, bulbs::Lighting> garage_colours;
@@ -63,9 +76,13 @@ unsigned garage_id = 0;
 std::atomic<std::uintptr_t> driven_car{0};
 std::atomic<ULONGLONG> driven_seen{0};
 std::atomic<bool> reported_driving{false};
-std::atomic<std::uintptr_t> photo_car{0};
-std::atomic<ULONGLONG> photo_seen{0};
+struct MenuVehicle {
+    std::atomic<std::uintptr_t> car{0};
+    std::atomic<ULONGLONG> seen{0};
+};
+MenuVehicle photo, pause;
 std::atomic<bool> reported_photo{false};
+std::atomic<bool> reported_pause{false};
 
 template <typename T>
 bool read(std::uintptr_t address, T& data) {
@@ -161,13 +178,15 @@ void observe_player(FH2Context* ctx, void*) {
     driven_seen = GetTickCount64();
 }
 
-void observe_photo_mode(FH2Context*, void*) {
+void observe_menu_vehicle(FH2Context*, void* data) {
+    auto& menu = *static_cast<MenuVehicle*>(data);
     const auto now = GetTickCount64();
-    if (now - photo_seen.load() >= vehicle_update_window_ms) {
-        photo_car = now - driven_seen.load() < photo_entry_window_ms ? driven_car.load() : 0;
-        reported_photo = false;
+    if (now - driven_seen.load() < menu_entry_window_ms) {
+        menu.car = driven_car.load();
+    } else if (now - menu.seen.load() >= vehicle_update_window_ms) {
+        menu.car = 0;
     }
-    photo_seen = now;
+    menu.seen = now;
 }
 
 std::optional<bulbs::LampGroup> lamp_group(std::uint16_t amount) {
@@ -199,16 +218,16 @@ std::uint64_t pack_colours(const bulbs::Lighting& colours) {
 }
 
 std::size_t find_presets(std::uintptr_t system, std::uintptr_t car, std::uintptr_t expected_asset,
-                         std::array<PresetChange, 32>& changes) {
+                         const LightLayout& layout, std::array<PresetChange, 32>& changes) {
     std::uintptr_t context = 0, manager = 0, backing = 0, asset = 0;
-    Range instances{}, mappings{}, beams{}, presets{};
+    Range instances{}, mappings{}, lights{}, presets{};
     if (!valid_renderer(car) || !read(car + 0x10, context) ||
-        !read(context + 0x380, manager) || !read(manager + 8, backing) || backing != system ||
+        !read(context + 0x380, manager) || !read(manager + layout.manager, backing) || backing != system ||
         !read(car + 0x1278, asset) || !asset || (expected_asset && asset != expected_asset) ||
         !read(asset + 0x4BE0, instances) || !instances.valid(8, 512) ||
         !read(manager + 0x28, mappings) || !mappings.valid(mapping_stride, 100000) ||
-        !read(system, beams) || !beams.valid(beam_stride, 100000) ||
-        !read(system + 0x38, presets) || !presets.valid(preset_stride, 100000)) return 0;
+        !read(system + layout.records, lights) || !lights.valid(light_stride, 100000) ||
+        !read(system + layout.presets, presets) || !presets.valid(layout.stride, 100000)) return 0;
 
     std::array<unsigned, 32> seen{};
     std::size_t seen_count = 0;
@@ -221,10 +240,12 @@ std::size_t find_presets(std::uintptr_t system, std::uintptr_t car, std::uintptr
         const auto group = lamp_group(type);
         if (!group || !read(instance + 0x50, handle)) continue;
         const auto mapping = mappings.record(handle, mapping_stride);
-        if (!mapping || !read(mapping, light)) continue;
-        const auto record = beams.record(light, beam_stride);
-        if (!record || !read(record + 0x30, preset_index)) continue;
-        const auto preset = presets.record(preset_index, preset_stride);
+        if (!mapping || !read(mapping + layout.mapping, light)) continue;
+        const auto record = lights.record(light, light_stride);
+        if (!record || !read(record + layout.preset_index, preset_index)) continue;
+        preset_index &= layout.preset_index_mask;
+        if (preset_index == layout.preset_index_mask) continue;
+        const auto preset = presets.record(preset_index, layout.stride);
         if (!preset) continue;
 
         bool duplicate = false;
@@ -237,7 +258,8 @@ std::size_t find_presets(std::uintptr_t system, std::uintptr_t car, std::uintptr
         if (i == count) {
             changes[i].preset = preset;
             changes[i].rear = group == bulbs::LampGroup::taillights;
-            if (!read(preset + 0x50, changes[i].before) || !read(preset + 0x9C, changes[i].daylight)) continue;
+            if (!read(preset + layout.colour, changes[i].before) ||
+                !read(preset + layout.daylight, changes[i].daylight)) continue;
             ++count;
         }
         changes[i].mixed_groups |= changes[i].rear != (group == bulbs::LampGroup::taillights);
@@ -251,8 +273,9 @@ float linear(unsigned channel) {
     return value <= 0.04045f ? value / 12.92f : std::pow((value + 0.055f) / 1.055f, 2.4f);
 }
 
-void upload_beams(void* system, void* graphics) {
-    const auto original = reinterpret_cast<Upload>(original_upload);
+void upload_lamps(void* system, void* graphics, bool glow) {
+    const auto original = reinterpret_cast<Upload>(glow ? original_glow_upload : original_upload);
+    const auto& layout = glow ? glow_layout : beam_layout;
     const auto address = reinterpret_cast<std::uintptr_t>(system);
     auto colours = packed_colours.load();
     std::array<PresetChange, 32> changes{};
@@ -262,18 +285,21 @@ void upload_beams(void* system, void* graphics) {
         const auto editor = editor_context.load();
         std::uintptr_t current = 0;
         if (editor && read(editor + 0x6F0, current) && current && current == editor_car.load()) {
-            count = find_presets(address, renderer.load(), renderer_asset.load(), changes);
+            count = find_presets(address, renderer.load(), renderer_asset.load(), layout, changes);
             editor_tint = count != 0;
         }
     }
     const auto now = GetTickCount64();
-    const bool photo_tint = now - photo_seen.load() < vehicle_update_window_ms;
-    if (!editor_tint && (photo_tint || now - driven_seen.load() < vehicle_update_window_ms)) {
-        const auto car = photo_tint ? photo_car.load() : driven_car.load();
+    const auto photo_seen = photo.seen.load();
+    const auto pause_seen = pause.seen.load();
+    const bool photo_tint = photo_seen > pause_seen && now - photo_seen < vehicle_update_window_ms;
+    const bool pause_tint = !photo_tint && pause_seen && now - pause_seen < vehicle_update_window_ms;
+    if (!editor_tint && (photo_tint || pause_tint || now - driven_seen.load() < vehicle_update_window_ms)) {
+        const auto car = photo_tint ? photo.car.load() : pause_tint ? pause.car.load() : driven_car.load();
         std::uintptr_t presentation = 0;
         if (player_car(car) && find_renderer(car, presentation)) {
             colours = pack_colours(confirmed_car_colours(car));
-            if (colours != no_colours) count = find_presets(address, presentation, 0, changes);
+            if (colours != no_colours) count = find_presets(address, presentation, 0, layout, changes);
         }
     }
     std::size_t applied = 0;
@@ -286,11 +312,11 @@ void upload_beams(void* system, void* graphics) {
             const Rgb tint{linear(colour & 255), linear((colour >> 8) & 255), linear((colour >> 16) & 255)};
             unsigned users = 0;
             // A preset with any other consumer is ineligible for a temporary tint.
-            if (!read(change.preset + 0x30, users) || users != change.references ||
-                !write(change.preset + 0x50, tint)) continue;
+            if (!read(change.preset + layout.users, users) || users != change.references ||
+                !write(change.preset + layout.colour, tint)) continue;
             constexpr std::array<float, 2> daylight{};
-            if (editor_tint && !write(change.preset + 0x9C, daylight)) {
-                write(change.preset + 0x50, change.before);
+            if (editor_tint && !write(change.preset + layout.daylight, daylight)) {
+                write(change.preset + layout.colour, change.before);
                 continue;
             }
             groups |= change.rear ? 2u : 1u;
@@ -298,26 +324,40 @@ void upload_beams(void* system, void* graphics) {
         }
     }
 
-    if (applied || last_tinted_system == system) {
+    if (!glow && (applied || last_tinted_system == system)) {
         constexpr std::uint8_t dirty = 1;
         write(address + 0x100, dirty);
         last_tinted_system = applied ? system : nullptr;
     }
     original(system, graphics);
     for (std::size_t i = 0; i < applied; ++i) {
-        write(changes[i].preset + 0x50, changes[i].before);
-        if (editor_tint) write(changes[i].preset + 0x9C, changes[i].daylight);
+        write(changes[i].preset + layout.colour, changes[i].before);
+        if (editor_tint) write(changes[i].preset + layout.daylight, changes[i].daylight);
     }
     if (!groups) return;
-    if (editor_tint) {
+    if (glow) {
+        const unsigned first = groups & ~reported_glow.fetch_or(groups);
+        if (first & 1) platform->log(mod, "Uploaded recoloured headlight bulb glow.");
+        if (first & 2) platform->log(mod, "Uploaded recoloured taillight bulb glow.");
+    } else if (editor_tint) {
         const unsigned first = groups & ~reported.fetch_or(groups);
         if (first & 1) platform->log(mod, "Uploaded recoloured headlight beams for the Paint Car preview vehicle.");
         if (first & 2) platform->log(mod, "Uploaded recoloured taillight beams for the Paint Car preview vehicle.");
     } else if (photo_tint) {
         if (!reported_photo.exchange(true)) platform->log(mod, "Applied the confirmed lamp colours in Photo Mode.");
+    } else if (pause_tint) {
+        if (!reported_pause.exchange(true)) platform->log(mod, "Applied the confirmed lamp colours in the pause menu.");
     } else if (!reported_driving.exchange(true)) {
         platform->log(mod, "Applied the confirmed lamp colours to the driven garage vehicle.");
     }
+}
+
+void upload_beams(void* system, void* graphics) {
+    upload_lamps(system, graphics, false);
+}
+
+void upload_glows(void* system, void* graphics) {
+    upload_lamps(system, graphics, true);
 }
 
 } // namespace
@@ -327,15 +367,22 @@ bool install_beam_preview(const FH2ModApi& api, FH2Mod* handle, const void* imag
     mod = handle;
     base = reinterpret_cast<std::uintptr_t>(image);
     constexpr unsigned char upload_bytes[]{0x40, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55};
+    constexpr unsigned char glow_upload_bytes[]{0x4C, 0x8B, 0xDC, 0x49, 0x89, 0x5B, 0x20, 0x49, 0x89, 0x53, 0x10};
     constexpr unsigned char garage_bytes[]{0x40, 0x53, 0x48, 0x83, 0xEC, 0x40, 0x48, 0xC7};
     constexpr unsigned char update_bytes[]{0x48, 0x83, 0xBB, 0x80, 0x4F, 0x00, 0x00, 0x00};
     constexpr unsigned char photo_bytes[]{0x48, 0x8B, 0xF9, 0x8B, 0x89, 0x94, 0x11, 0x00, 0x00};
+    constexpr unsigned char pause_bytes[]{0x48, 0x8B, 0x07, 0x48, 0x8B, 0xCF};
     if (!original_code_matches(api, upload_rva, upload_bytes)) {
         api.log(handle, "Headlight beam preview was disabled because its upload code could not be verified.");
         return false;
     }
     const bool upload_ready = api.hook_function(handle, "Car lamp beam upload",
         reinterpret_cast<void*>(base + upload_rva), reinterpret_cast<void*>(upload_beams), &original_upload) != nullptr;
+    if (!original_code_matches(api, glow_upload_rva, glow_upload_bytes) ||
+        !api.hook_function(handle, "Car lamp glow upload", reinterpret_cast<void*>(base + glow_upload_rva),
+            reinterpret_cast<void*>(upload_glows), &original_glow_upload)) {
+        api.log(handle, "Bulb glow recolouring is unavailable because its upload hook could not be verified.");
+    }
     if (upload_ready && original_code_matches(api, garage_getter_rva, garage_bytes) &&
         original_code_matches(api, car_update_site_rva, update_bytes)) {
         auto* garage = api.hook_function(handle, "Owned garage vehicle identity",
@@ -345,8 +392,13 @@ bool install_beam_preview(const FH2ModApi& api, FH2Mod* handle, const void* imag
                 reinterpret_cast<void*>(base + car_update_site_rva), observe_player, nullptr)) {
             if (!original_code_matches(api, photo_update_site_rva, photo_bytes) ||
                 !api.hook_instruction(handle, "Photo Mode vehicle for lamp colours",
-                    reinterpret_cast<void*>(base + photo_update_site_rva), observe_photo_mode, nullptr)) {
+                    reinterpret_cast<void*>(base + photo_update_site_rva), observe_menu_vehicle, &photo)) {
                 api.log(handle, "Photo Mode lamp colours are unavailable because its update hook could not be verified.");
+            }
+            if (!original_code_matches(api, pause_update_site_rva, pause_bytes) ||
+                !api.hook_instruction(handle, "Pause menu vehicle for lamp colours",
+                    reinterpret_cast<void*>(base + pause_update_site_rva), observe_menu_vehicle, &pause)) {
+                api.log(handle, "Pause menu lamp colours are unavailable because its update hook could not be verified.");
             }
             return true;
         }
@@ -399,4 +451,5 @@ void clear_beam_preview() {
     editor_context = 0;
     editor_car = 0;
     reported = 0;
+    reported_glow = 0;
 }
