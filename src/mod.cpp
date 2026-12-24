@@ -50,30 +50,98 @@ bool supported_game(const void* image) {
 }
 
 #if PIMP_MY_BULBS_TRACE
+enum class Observation { event, stock_tile, focused_tile };
+
+struct ProbeBytes {
+    std::uint8_t data[8];
+    std::size_t length;
+};
+
 struct Probe {
     std::uintptr_t rva;
-    std::uint8_t expected[8];
-    std::size_t length;
+    ProbeBytes expected;
     const char* name;
     const char* reached;
+    Observation observation = Observation::event;
     std::atomic<bool> observed{false};
 };
 
+// The stock append sites have the item in RBX and the backing collection in RAX.
+constexpr ProbeBytes append_bytes{{0x4C, 0x8B, 0xC3, 0x8B, 0x50, 0x30}, 6};
+
 // Instruction boundaries after the prologues in the verified FH2 image.
 Probe probes[]{
-    {0xD3D14B, {0x48, 0x8B, 0xF1, 0xE8, 0x2D, 0xBC, 0xFB, 0xFF}, 8,
+    {0xD3D14B, {{0x48, 0x8B, 0xF1, 0xE8, 0x2D, 0xBC, 0xFB, 0xFF}, 8},
      "Paint Car initialization", "The native Paint Car scene initialized."},
-    {0xD39D57, {0x48, 0x8B, 0xF9, 0x45, 0x33, 0xFF}, 6,
+    {0xD39D57, {{0x48, 0x8B, 0xF9, 0x45, 0x33, 0xFF}, 6},
      "Paint colour picker initialization", "The native livery colour picker initialized."},
-    {0x92F4C3, {0xB2, 0x01, 0x48, 0x8B, 0xCB}, 5,
+    {0x92F4C3, {{0xB2, 0x01, 0x48, 0x8B, 0xCB}, 5},
      "UI vehicle headlight activation", "The native UI vehicle headlight activation path ran."},
+    {0xD4CC3A, append_bytes,
+     "Paint Car stock tile 1", nullptr, Observation::stock_tile},
+    {0xD4CD77, append_bytes,
+     "Paint Car stock tile 2", nullptr, Observation::stock_tile},
+    {0xD4CEB1, append_bytes,
+     "Paint Car stock tile 3", nullptr, Observation::stock_tile},
+    {0xD4CFE9, append_bytes,
+     "Paint Car stock tile 4", nullptr, Observation::stock_tile},
+    {0xD4D103, append_bytes,
+     "Paint Car stock tile 5", nullptr, Observation::stock_tile},
+    {0xD4D223, append_bytes,
+     "Paint Car stock tile 6", nullptr, Observation::stock_tile},
+    {0xD40A8E, {{0x48, 0x8D, 0x93, 0x80, 0x00, 0x00, 0x00}, 7},
+     "Paint Car stock focus", nullptr, Observation::focused_tile},
 };
 
-void observe(FH2Context*, void* user) {
-    auto& probe = *static_cast<Probe*>(user);
-    if (!probe.observed.exchange(true, std::memory_order_relaxed)) {
-        platform->log(mod, probe.reached);
+bool describe_tile(const FH2Context& context, const Probe& probe, char* message, std::size_t capacity) {
+    // LiveryPaintItemData stores the part ID at +0x78 and the stock identifier at +0x80.
+    constexpr std::uintptr_t part_offset = 0x78;
+    constexpr std::uintptr_t name_offset = 0x80;
+    constexpr std::uintptr_t string_size_offset = 0x10;
+    constexpr std::uintptr_t string_capacity_offset = 0x18;
+    constexpr std::uintptr_t collection_count_offset = 0x30;
+    const auto item = context.rbx;
+    const auto identifier = item + name_offset;
+    std::uint32_t part = 0;
+    std::uint64_t size = 0;
+    std::uint64_t storage = 0;
+    if (!item || !read_game(item + part_offset, part) ||
+        !read_game(identifier + string_size_offset, size) ||
+        !read_game(identifier + string_capacity_offset, storage) ||
+        size == 0 || size > 63 || size > storage) return false;
+
+    std::uintptr_t chars = identifier;
+    if (storage >= 16 && !read_game(identifier, chars)) return false;
+    char name[64]{};
+    SIZE_T copied = 0;
+    if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(chars), name,
+                           static_cast<SIZE_T>(size), &copied) || copied != size) return false;
+    for (std::size_t i = 0; i < size; ++i) {
+        const auto c = static_cast<unsigned char>(name[i]);
+        if (c < 0x20 || c > 0x7E) return false;
     }
+
+    if (probe.observation == Observation::focused_tile) {
+        std::snprintf(message, capacity, "Paint Car focused stock tile %s (part %u).", name, part);
+        return true;
+    }
+
+    std::uint32_t index = 0;
+    if (!context.rax || !read_game(context.rax + collection_count_offset, index) || index > 64) return false;
+    std::snprintf(message, capacity, "Paint Car stock append at index %u: %s (part %u).", index, name, part);
+    return true;
+}
+
+void observe(FH2Context* context, void* user) {
+    auto& probe = *static_cast<Probe*>(user);
+    if (probe.observed.load(std::memory_order_relaxed)) return;
+    char message[160];
+    const char* text = probe.reached;
+    if (probe.observation != Observation::event) {
+        if (!describe_tile(*context, probe, message, sizeof(message))) return;
+        text = message;
+    }
+    if (!probe.observed.exchange(true, std::memory_order_relaxed)) platform->log(mod, text);
 }
 
 void install_probes(const void* image) {
@@ -84,8 +152,9 @@ void install_probes(const void* image) {
     const auto base = reinterpret_cast<std::uintptr_t>(image);
     for (auto& probe : probes) {
         const auto address = base + probe.rva;
-        std::uint8_t actual[sizeof(probe.expected)]{};
-        if (!read_game(address, actual) || std::memcmp(actual, probe.expected, probe.length) != 0) {
+        std::uint8_t actual[sizeof(probe.expected.data)]{};
+        if (!read_game(address, actual) ||
+            std::memcmp(actual, probe.expected.data, probe.expected.length) != 0) {
             char message[128];
             std::snprintf(message, sizeof(message), "Skipped the %s probe because its game bytes could not be verified.", probe.name);
             platform->log(mod, message);

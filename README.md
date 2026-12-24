@@ -21,3 +21,5 @@ ctest --test-dir build --output-on-failure
 Each build embeds `suderek` as Author and CompanyName. FileVersion, ProductVersion and the loader registration version come from the CMake project version.
 
 For a loader test, copy `build/FH2PimpMyBulbs.dll` into Azimuth's `fh2-mods` directory. Open Paint Car and select a stock paint tile. Check the platform log for the first two scene messages. The headlight trace fires when the game requests headlight activation for a UI vehicle. Set `PIMP_MY_BULBS_TRACE=OFF` at CMake configure time to build without the probes.
+
+The loader log confirmed all three original traces in 0.2.0 on FH2 Mod Platform 2.10.0. In 0.3.0, entering Paint Car also traces the native collection's stock append operations and the first focused item's identity. Each stock append site logs once per launch, with the index, internal identifier and numeric part ID. These values establish the existing order and the list boundary where the new tiles can be appended.

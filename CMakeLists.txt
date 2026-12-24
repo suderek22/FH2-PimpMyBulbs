@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(FH2PimpMyBulbs VERSION 0.2.0 LANGUAGES CXX RC)
+project(FH2PimpMyBulbs VERSION 0.3.0 LANGUAGES CXX RC)
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "FH2 Pimp My Bulbs requires a Windows x64 toolchain")
@@ -16,7 +16,7 @@ target_include_directories(pimp_my_bulbs_state PUBLIC src)
 
 configure_file(src/version.rc.in version.rc @ONLY)
 add_library(FH2PimpMyBulbs MODULE src/mod.cpp "${CMAKE_CURRENT_BINARY_DIR}/version.rc")
-option(PIMP_MY_BULBS_TRACE "Log the first native Paint Car, picker and headlight preview calls" ON)
+option(PIMP_MY_BULBS_TRACE "Log native Paint Car, picker and headlight preview activity" ON)
 target_include_directories(FH2PimpMyBulbs PRIVATE "${FH2_PLATFORM_INCLUDE_DIR}")
 target_compile_definitions(FH2PimpMyBulbs PRIVATE
     NOMINMAX WIN32_LEAN_AND_MEAN
