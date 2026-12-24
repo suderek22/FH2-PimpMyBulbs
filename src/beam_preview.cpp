@@ -236,6 +236,7 @@ void each_glass_model(std::uintptr_t asset, Callback callback) {
 constexpr std::uintptr_t model_colour_override_rva = 0x11B61E0;
 constexpr std::uintptr_t material_slot_rva = 0x13F0860;
 constexpr std::uintptr_t ensure_material_parameter_rva = 0x10BE220;
+constexpr std::uintptr_t remove_material_parameter_rva = 0x10E4470;
 constexpr unsigned opacity_parameter = 0xC20EBA8D; // OpacityA_floatVal
 bool glass_colour_probe = false;
 
@@ -276,10 +277,18 @@ bool probe_glass_opacity(std::uintptr_t model, const GameString* key) {
     if (!read(material, table) || !read(table + 0x28, dirty) ||
         dirty < base + 0x1000 || dirty >= base + 0x1DB4000) return false;
     using EnsureParameter = bool (*)(void*, int, unsigned);
+    const auto stock_value = float_parameter(stock, opacity_parameter);
+    if (stock_value && float_parameter(material, opacity_parameter) == stock_value) {
+        // The native material clone can still reference the stock parameter.
+        // Detach that reference from the private material before creating its value.
+        using RemoveParameter = void (*)(void*, int, unsigned);
+        reinterpret_cast<RemoveParameter>(base + remove_material_parameter_rva)(
+            reinterpret_cast<void*>(material), 1, opacity_parameter);
+    }
     reinterpret_cast<EnsureParameter>(base + ensure_material_parameter_rva)(
         reinterpret_cast<void*>(material), 1, opacity_parameter);
     const auto value = float_parameter(material, opacity_parameter);
-    if (!value || value == float_parameter(stock, opacity_parameter) || !write(value, 0.55f)) return false;
+    if (!value || value == stock_value || !write(value, 0.55f)) return false;
     reinterpret_cast<void (*)(void*, bool)>(dirty)(reinterpret_cast<void*>(material), true);
     return true;
 }
@@ -310,21 +319,29 @@ void probe_glass_colour(std::uintptr_t system, std::uintptr_t car) {
     unsigned changed = 0;
     unsigned opacity_changed = 0;
     each_glass_model(asset, [&](std::uintptr_t model, GlassModel group) {
-        std::uintptr_t head = 0, node = 0, instance = 0;
-        if (!read(model + 0x28, instance) || !instance || !read(model + 0x5B0, head) ||
-            !head || !read(head, node)) return;
-        for (unsigned i = 0; node && node != head && i < 16; ++i) {
+        std::uintptr_t instance = 0, definition = 0, entries = 0, names = 0;
+        std::size_t draw_count = 0, name_count = 0;
+        if (!read(model + 0x28, instance) || !instance || !read(instance + 0x48, definition) || !definition ||
+            !read(definition + 0x98, entries) || !entries || !read(definition + 0xA0, draw_count) ||
+            draw_count > 256 || !read(definition + 0xD8, names) || !names ||
+            !read(definition + 0xE0, name_count) || name_count > 256) return;
+        std::array<bool, 256> seen{};
+        for (std::size_t i = 0; i < draw_count; ++i) {
+            std::uint16_t name = 0;
+            if (!read(entries + i * 0x1A0 + 0x120, name) || name >= name_count || seen[name]) continue;
+            seen[name] = true;
+            const auto address = names + name * 0x38 + 8;
             GameString material{};
-            if (read(node + 0x20, material) && glass_material_key(material)) {
-                ++candidates;
-                const auto* key = reinterpret_cast<const GameString*>(node + 0x20);
-                const auto& colour = group == GlassModel::front ? cyan : purple;
-                if (set_colour(reinterpret_cast<void*>(model), key, &parameter, colour.data())) {
-                    ++changed;
-                    if (probe_glass_opacity(model, key)) ++opacity_changed;
-                }
+            if (!read(address, material) || !glass_material_key(material) ||
+                (material.length == 10 && material.capacity == 15 &&
+                 std::memcmp(material.storage.data(), "gls_opaque", 10) == 0)) continue;
+            ++candidates;
+            const auto* key = reinterpret_cast<const GameString*>(address);
+            const auto& colour = group == GlassModel::front ? cyan : purple;
+            if (set_colour(reinterpret_cast<void*>(model), key, &parameter, colour.data())) {
+                ++changed;
+                if (probe_glass_opacity(model, key)) ++opacity_changed;
             }
-            if (!read(node, node)) break;
         }
     });
     if (!candidates) return;
@@ -628,11 +645,13 @@ bool install_beam_preview(const FH2ModApi& api, FH2Mod* handle, const void* imag
     constexpr unsigned char override_bytes[]{0x48, 0x8B, 0xC4, 0x57, 0x41, 0x54, 0x41, 0x55};
     constexpr unsigned char slot_bytes[]{0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C};
     constexpr unsigned char parameter_bytes[]{0x48, 0x8B, 0xC4, 0x57, 0x41, 0x56, 0x41, 0x57};
+    constexpr unsigned char remove_bytes[]{0x48, 0x8B, 0xC4, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57};
     wchar_t probe_mode[2]{};
     glass_colour_probe = GetEnvironmentVariableW(L"PIMP_MY_BULBS_GLASS_PROBE", probe_mode, 2) == 1 &&
         probe_mode[0] == L'1' && original_code_matches(api, model_colour_override_rva, override_bytes) &&
         original_code_matches(api, material_slot_rva, slot_bytes) &&
-        original_code_matches(api, ensure_material_parameter_rva, parameter_bytes);
+        original_code_matches(api, ensure_material_parameter_rva, parameter_bytes) &&
+        original_code_matches(api, remove_material_parameter_rva, remove_bytes);
 #endif
     if (api.azimuth_dir && *api.azimuth_dir) {
         const std::filesystem::path directory(api.azimuth_dir);
