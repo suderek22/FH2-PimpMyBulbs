@@ -16,8 +16,11 @@ namespace {
 constexpr std::uintptr_t upload_rva = 0x10F6C40;
 constexpr std::uintptr_t garage_getter_rva = 0x2DCAB0;
 constexpr std::uintptr_t car_update_site_rva = 0x2A9436;
+constexpr std::uintptr_t photo_update_site_rva = 0xDCF3EA;
 constexpr std::uintptr_t car_model_offset = 0x118;
 constexpr std::uintptr_t car_kind_offset = 0x4D08;
+constexpr ULONGLONG vehicle_update_window_ms = 1500;
+constexpr ULONGLONG photo_entry_window_ms = 5000;
 constexpr std::size_t beam_stride = 0x40;
 constexpr std::size_t preset_stride = 0xC0;
 constexpr std::size_t mapping_stride = 24;
@@ -60,6 +63,9 @@ unsigned garage_id = 0;
 std::atomic<std::uintptr_t> driven_car{0};
 std::atomic<ULONGLONG> driven_seen{0};
 std::atomic<bool> reported_driving{false};
+std::atomic<std::uintptr_t> photo_car{0};
+std::atomic<ULONGLONG> photo_seen{0};
+std::atomic<bool> reported_photo{false};
 
 template <typename T>
 bool read(std::uintptr_t address, T& data) {
@@ -155,6 +161,35 @@ void observe_player(FH2Context* ctx, void*) {
     driven_seen = GetTickCount64();
 }
 
+void observe_photo_mode(FH2Context*, void*) {
+    const auto now = GetTickCount64();
+    if (now - photo_seen.load() >= vehicle_update_window_ms) {
+        photo_car = now - driven_seen.load() < photo_entry_window_ms ? driven_car.load() : 0;
+        reported_photo = false;
+    }
+    photo_seen = now;
+}
+
+std::optional<bulbs::LampGroup> lamp_group(std::uint16_t amount) {
+    switch (amount) {
+    case 13: // Headlight
+    case 17: // High beam
+    case 37: // Separate high beam
+        return bulbs::LampGroup::headlights;
+    case 0:  // Brake
+    case 19: // Sequential brake
+    case 32: // Taillight
+    case 33: // Pulsed brake
+    case 34: // Sequential brake segments
+    case 35:
+    case 36:
+    case 69: // Combined tail and brake
+        return bulbs::LampGroup::taillights;
+    default:
+        return {};
+    }
+}
+
 std::uint64_t pack_colours(const bulbs::Lighting& colours) {
     const auto pack = [](const bulbs::Colour& colour) {
         if (!colour) return invalid_index;
@@ -182,9 +217,9 @@ std::size_t find_presets(std::uintptr_t system, std::uintptr_t car, std::uintptr
         std::uintptr_t instance = 0;
         std::uint16_t type = 0;
         unsigned handle = invalid_index, light = invalid_index, preset_index = invalid_index;
-        if (!read(entry, instance) || !read(instance + 4, type) ||
-            (type != 13 && type != 17 && type != 69) ||
-            !read(instance + 0x50, handle)) continue;
+        if (!read(entry, instance) || !read(instance + 4, type)) continue;
+        const auto group = lamp_group(type);
+        if (!group || !read(instance + 0x50, handle)) continue;
         const auto mapping = mappings.record(handle, mapping_stride);
         if (!mapping || !read(mapping, light)) continue;
         const auto record = beams.record(light, beam_stride);
@@ -201,11 +236,11 @@ std::size_t find_presets(std::uintptr_t system, std::uintptr_t car, std::uintptr
         while (i < count && changes[i].preset != preset) ++i;
         if (i == count) {
             changes[i].preset = preset;
-            changes[i].rear = type == 69;
+            changes[i].rear = group == bulbs::LampGroup::taillights;
             if (!read(preset + 0x50, changes[i].before) || !read(preset + 0x9C, changes[i].daylight)) continue;
             ++count;
         }
-        changes[i].mixed_groups |= changes[i].rear != (type == 69);
+        changes[i].mixed_groups |= changes[i].rear != (group == bulbs::LampGroup::taillights);
         ++changes[i].references;
     }
     return count;
@@ -231,8 +266,10 @@ void upload_beams(void* system, void* graphics) {
             editor_tint = count != 0;
         }
     }
-    if (!editor_tint && GetTickCount64() - driven_seen.load() < 1500) {
-        const auto car = driven_car.load();
+    const auto now = GetTickCount64();
+    const bool photo_tint = now - photo_seen.load() < vehicle_update_window_ms;
+    if (!editor_tint && (photo_tint || now - driven_seen.load() < vehicle_update_window_ms)) {
+        const auto car = photo_tint ? photo_car.load() : driven_car.load();
         std::uintptr_t presentation = 0;
         if (player_car(car) && find_renderer(car, presentation)) {
             colours = pack_colours(confirmed_car_colours(car));
@@ -276,6 +313,8 @@ void upload_beams(void* system, void* graphics) {
         const unsigned first = groups & ~reported.fetch_or(groups);
         if (first & 1) platform->log(mod, "Uploaded recoloured headlight beams for the Paint Car preview vehicle.");
         if (first & 2) platform->log(mod, "Uploaded recoloured taillight beams for the Paint Car preview vehicle.");
+    } else if (photo_tint) {
+        if (!reported_photo.exchange(true)) platform->log(mod, "Applied the confirmed lamp colours in Photo Mode.");
     } else if (!reported_driving.exchange(true)) {
         platform->log(mod, "Applied the confirmed lamp colours to the driven garage vehicle.");
     }
@@ -290,6 +329,7 @@ bool install_beam_preview(const FH2ModApi& api, FH2Mod* handle, const void* imag
     constexpr unsigned char upload_bytes[]{0x40, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55};
     constexpr unsigned char garage_bytes[]{0x40, 0x53, 0x48, 0x83, 0xEC, 0x40, 0x48, 0xC7};
     constexpr unsigned char update_bytes[]{0x48, 0x83, 0xBB, 0x80, 0x4F, 0x00, 0x00, 0x00};
+    constexpr unsigned char photo_bytes[]{0x48, 0x8B, 0xF9, 0x8B, 0x89, 0x94, 0x11, 0x00, 0x00};
     if (!original_code_matches(api, upload_rva, upload_bytes)) {
         api.log(handle, "Headlight beam preview was disabled because its upload code could not be verified.");
         return false;
@@ -302,7 +342,14 @@ bool install_beam_preview(const FH2ModApi& api, FH2Mod* handle, const void* imag
             reinterpret_cast<void*>(base + garage_getter_rva), reinterpret_cast<void*>(read_garage),
             &original_garage_getter);
         if (garage && api.hook_instruction(handle, "Driven vehicle for lamp colours",
-                reinterpret_cast<void*>(base + car_update_site_rva), observe_player, nullptr)) return true;
+                reinterpret_cast<void*>(base + car_update_site_rva), observe_player, nullptr)) {
+            if (!original_code_matches(api, photo_update_site_rva, photo_bytes) ||
+                !api.hook_instruction(handle, "Photo Mode vehicle for lamp colours",
+                    reinterpret_cast<void*>(base + photo_update_site_rva), observe_photo_mode, nullptr)) {
+                api.log(handle, "Photo Mode lamp colours are unavailable because its update hook could not be verified.");
+            }
+            return true;
+        }
     }
     api.log(handle, "Free-roam lamp colours are unavailable because the garage identity or player car hook could not be verified.");
     return upload_ready;
