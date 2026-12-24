@@ -1,8 +1,9 @@
 #include "selector.h"
+#include "beam_preview.h"
+#include "labels.h"
 #include "lighting.h"
 
 #include <windows.h>
-#include "beam_preview.h"
 
 #include <array>
 #include <cstddef>
@@ -15,6 +16,7 @@ namespace {
 constexpr std::uintptr_t tile_factory_rva = 0xD1B8C0;
 constexpr std::uintptr_t destroy_item_rva = 0x257730;
 constexpr std::uintptr_t make_text_rva = 0x140CF20;
+constexpr std::uintptr_t make_wide_text_rva = 0x140CFA0;
 constexpr std::uintptr_t set_title_rva = 0xD4B760;
 constexpr std::uintptr_t set_icon_rva = 0xD4AED0;
 constexpr std::uintptr_t select_part_rva = 0xD3DD30;
@@ -41,6 +43,7 @@ std::array<Tile, 2> tiles{{
 
 using Factory = void** (*)(void**, const unsigned*, const char*, const unsigned char*, void**);
 using MakeText = void** (*)(void**, const char*);
+using MakeWideText = void** (*)(void**, const wchar_t*);
 using SetProperty = void (*)(void*, void**);
 using Insert = void (*)(void*, unsigned, void*);
 using Destroy = void (*)(void*);
@@ -63,6 +66,9 @@ unsigned active_group = 0;
 bool opening = false;
 std::uint8_t prior_headlights = 0;
 bool headlights_forced = false;
+std::uintptr_t editor_context = 0;
+std::uintptr_t editor_car = 0;
+bulbs::Lighting confirmed;
 
 template <typename T>
 T game_function(std::uintptr_t address) {
@@ -92,6 +98,17 @@ void release_native_item(void* item) {
     if (InterlockedDecrement(references) == 0) game_function<Destroy>(destroy_item_rva)(item);
 }
 
+void sync_editor(std::uintptr_t scene) {
+    std::uintptr_t context = 0;
+    std::uintptr_t car = 0;
+    if (!read(scene + 0x410, context) || !context || !read(context + 0x6F0, car)) return;
+    if (editor_context == context && editor_car == car) return;
+    clear_beam_preview();
+    editor_context = context;
+    editor_car = car;
+    confirmed = {};
+}
+
 void append_tiles(FH2Context* ctx, void*) {
     // At this site the sixth stock tile has been inserted. The scene and
     // stock item are still held by the original Paint Car list builder.
@@ -108,10 +125,12 @@ void append_tiles(FH2Context* ctx, void*) {
         !read(collection + 0x50, collection_data) || !collection_data ||
         !read(collection_table + 0x40, insert) || !in_game_code(insert) ||
         !read(collection_data + 0x30, count) || count != 6) return;
+    sync_editor(ctx->r15);
 
     std::array<void*, tiles.size()> items{};
     const auto factory = game_function<Factory>(tile_factory_rva);
     const auto make_text = game_function<MakeText>(make_text_rva);
+    const auto make_wide_text = game_function<MakeWideText>(make_wide_text_rva);
     const auto set_title = game_function<SetProperty>(set_title_rva);
     const auto set_icon = game_function<SetProperty>(set_icon_rva);
     for (unsigned index = 0; index < items.size(); ++index) {
@@ -124,7 +143,7 @@ void append_tiles(FH2Context* ctx, void*) {
             return;
         }
         void* title = nullptr;
-        make_text(&title, tiles[index].label);
+        make_wide_text(&title, bulbs::lamp_label(*platform, index));
         set_title(items[index], &title);
         void* icon = nullptr;
         make_text(&icon, tiles[index].icon);
@@ -140,13 +159,15 @@ void append_tiles(FH2Context* ctx, void*) {
 }
 
 void end_preview() {
-    clear_beam_preview();
     std::uintptr_t current = 0;
-    if (headlights_forced && active_context && read(active_context + 0x6F0, current) &&
-        current == preview_car) {
+    const bool same_car = active_context && read(active_context + 0x6F0, current) &&
+                          current && current == editor_car && active_context == editor_context;
+    if (headlights_forced && same_car && current == preview_car) {
         game_function<void (*)(void*, unsigned char)>(0xF74EE0)(
             reinterpret_cast<void*>(current), prior_headlights);
     }
+    if (same_car) set_beam_preview(active_context, current, confirmed);
+    else if (active_context) clear_beam_preview();
     active_picker = nullptr;
     active_context = 0;
     preview_car = 0;
@@ -185,12 +206,13 @@ void picker_ready(FH2Context* ctx, void*) {
     if (!read(ctx->rdi + 0x410, context) || context != active_context) return;
     active_picker = reinterpret_cast<void*>(ctx->rdi);
     opening = false;
-    if (active_group == 0 && read(context + 0x6F0, preview_car) && preview_car &&
+    if (read(context + 0x6F0, preview_car) && preview_car &&
         read(preview_car + 0x51A1, prior_headlights) && prior_headlights <= 1) {
         game_function<void (*)(void*, unsigned char)>(0xF74EE0)(
             reinterpret_cast<void*>(preview_car), 1);
         headlights_forced = true;
     }
+    set_beam_preview(context, preview_car, confirmed);
     platform->log(mod, "Opened the native Paint Car colour palette for the lamp tile.");
 }
 
@@ -201,9 +223,13 @@ void focus_swatch(void* scene, void* sender) {
     }
     // A native paint preview would modify the wheel. The palette's own
     // selection remains active while the lamp preview consumes it here.
-    if (scene == active_picker && active_group == 0) {
+    if (scene == active_picker) {
         bulbs::Colour colour;
-        if (read_swatch(scene, colour)) set_beam_preview(preview_car, colour);
+        if (!read_swatch(scene, colour)) return;
+        auto preview = confirmed;
+        if (active_group == 0) preview.front = colour;
+        else preview.rear = colour;
+        set_beam_preview(active_context, preview_car, preview);
     }
 }
 
@@ -220,6 +246,8 @@ void confirm_swatch(void* scene) {
 
     bulbs::Colour colour;
     if (!read_swatch(scene, colour)) return;
+    if (active_group == 0) confirmed.front = colour;
+    else confirmed.rear = colour;
     if (colour) {
         char message[128];
         std::snprintf(message, sizeof(message), "%s native palette confirmed RGB %u, %u, %u.",
@@ -246,6 +274,7 @@ void select_part(void* scene, unsigned part, unsigned char flag, void** payload)
     }
 
     end_preview();
+    sync_editor(reinterpret_cast<std::uintptr_t>(scene));
     if (!read(reinterpret_cast<std::uintptr_t>(scene) + 0x410, active_context) || !active_context) return;
     active_group = part - first_custom_part;
     opening = true;
@@ -264,6 +293,7 @@ void install_selector(const FH2ModApi& api, FH2Mod* handle, const void* image) {
     if (!match(tile_factory_rva, {0x48, 0x8B, 0xC4, 0x56, 0x57, 0x41, 0x54}) ||
         !match(destroy_item_rva, {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0xD9}) ||
         !match(make_text_rva, {0x40, 0x53, 0x48, 0x83, 0xEC, 0x50}) ||
+        !match(make_wide_text_rva, {0x48, 0x89, 0x4C, 0x24, 0x08, 0x41, 0x56}) ||
         !match(set_title_rva, {0x48, 0x89, 0x54, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x30}) ||
         !match(set_icon_rva, {0x48, 0x89, 0x54, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x30}) ||
         !match(select_part_rva, {0x4C, 0x89, 0x4C, 0x24, 0x20, 0x41, 0x56, 0x48, 0x83, 0xEC, 0x50}) ||

@@ -25,6 +25,8 @@ struct PresetChange {
     Rgb before;
     std::array<float, 2> daylight;
     unsigned references;
+    bool rear;
+    bool mixed_groups;
 };
 
 using Upload = void (*)(void*, void*);
@@ -35,8 +37,11 @@ std::uintptr_t base = 0;
 void* original_upload = nullptr;
 std::atomic<std::uintptr_t> renderer{0};
 std::atomic<std::uintptr_t> renderer_asset{0};
-std::atomic<unsigned> packed_colour{invalid_index};
-std::atomic<bool> reported{false};
+std::atomic<std::uintptr_t> editor_context{0};
+std::atomic<std::uintptr_t> editor_car{0};
+constexpr std::uint64_t no_colours = ~std::uint64_t{0};
+std::atomic<std::uint64_t> packed_colours{no_colours};
+std::atomic<unsigned> reported{0};
 thread_local void* last_tinted_system = nullptr;
 
 template <typename T>
@@ -95,9 +100,12 @@ bool valid_renderer(std::uintptr_t car) {
 
 std::size_t find_presets(std::uintptr_t system, std::array<PresetChange, 32>& changes) {
     const auto car = renderer.load();
+    const auto editor = editor_context.load();
+    std::uintptr_t current_car = 0;
     std::uintptr_t context = 0, manager = 0, backing = 0, asset = 0;
     Range instances{}, mappings{}, beams{}, presets{};
-    if (!valid_renderer(car) || !read(car + 0x10, context) ||
+    if (!editor || !read(editor + 0x6F0, current_car) || !current_car ||
+        current_car != editor_car.load() || !valid_renderer(car) || !read(car + 0x10, context) ||
         !read(context + 0x380, manager) || !read(manager + 8, backing) || backing != system ||
         !read(car + 0x1278, asset) || !asset || asset != renderer_asset.load() ||
         !read(asset + 0x4BE0, instances) || !instances.valid(8, 512) ||
@@ -112,7 +120,8 @@ std::size_t find_presets(std::uintptr_t system, std::array<PresetChange, 32>& ch
         std::uintptr_t instance = 0;
         std::uint16_t type = 0;
         unsigned handle = invalid_index, light = invalid_index, preset_index = invalid_index;
-        if (!read(entry, instance) || !read(instance + 4, type) || (type != 13 && type != 17) ||
+        if (!read(entry, instance) || !read(instance + 4, type) ||
+            (type != 13 && type != 17 && type != 69) ||
             !read(instance + 0x50, handle)) continue;
         const auto mapping = mappings.record(handle, mapping_stride);
         if (!mapping || !read(mapping, light)) continue;
@@ -130,9 +139,11 @@ std::size_t find_presets(std::uintptr_t system, std::array<PresetChange, 32>& ch
         while (i < count && changes[i].preset != preset) ++i;
         if (i == count) {
             changes[i].preset = preset;
+            changes[i].rear = type == 69;
             if (!read(preset + 0x50, changes[i].before) || !read(preset + 0x9C, changes[i].daylight)) continue;
             ++count;
         }
+        changes[i].mixed_groups |= changes[i].rear != (type == 69);
         ++changes[i].references;
     }
     return count;
@@ -146,14 +157,17 @@ float linear(unsigned channel) {
 void upload_beams(void* system, void* graphics) {
     const auto original = reinterpret_cast<Upload>(original_upload);
     const auto address = reinterpret_cast<std::uintptr_t>(system);
-    const unsigned colour = packed_colour.load();
+    const auto colours = packed_colours.load();
     std::array<PresetChange, 32> changes{};
     std::size_t applied = 0;
-    if (colour != invalid_index) {
+    unsigned groups = 0;
+    if (colours != no_colours) {
         const auto count = find_presets(address, changes);
-        const Rgb tint{linear(colour & 255), linear((colour >> 8) & 255), linear((colour >> 16) & 255)};
         for (std::size_t i = 0; i < count; ++i) {
             const auto& change = changes[i];
+            const auto colour = static_cast<unsigned>(change.rear ? colours >> 32 : colours);
+            if (change.mixed_groups || colour == invalid_index) continue;
+            const Rgb tint{linear(colour & 255), linear((colour >> 8) & 255), linear((colour >> 16) & 255)};
             unsigned users = 0;
             // A preset with any other consumer is ineligible for a temporary tint.
             if (!read(change.preset + 0x30, users) || users != change.references ||
@@ -163,6 +177,7 @@ void upload_beams(void* system, void* graphics) {
                 write(change.preset + 0x50, change.before);
                 continue;
             }
+            groups |= change.rear ? 2u : 1u;
             changes[applied++] = change;
         }
     }
@@ -177,9 +192,10 @@ void upload_beams(void* system, void* graphics) {
         write(changes[i].preset + 0x50, changes[i].before);
         write(changes[i].preset + 0x9C, changes[i].daylight);
     }
-    if (applied && !reported.exchange(true)) {
-        platform->log(mod, "Uploaded recoloured headlight beams for the Paint Car preview vehicle.");
-    }
+    if (!groups) return;
+    const unsigned first = groups & ~reported.fetch_or(groups);
+    if (first & 1) platform->log(mod, "Uploaded recoloured headlight beams for the Paint Car preview vehicle.");
+    if (first & 2) platform->log(mod, "Uploaded recoloured taillight beams for the Paint Car preview vehicle.");
 }
 
 } // namespace
@@ -196,21 +212,30 @@ bool install_beam_preview(const FH2ModApi& api, FH2Mod* handle, const void* imag
                              reinterpret_cast<void*>(upload_beams), &original_upload) != nullptr;
 }
 
-void set_beam_preview(std::uintptr_t car, bulbs::Colour colour) {
+void set_beam_preview(std::uintptr_t context, std::uintptr_t car, const bulbs::Lighting& colours) {
     std::uintptr_t proxy = 0, actual = 0, asset = 0;
-    if (!colour || !car || !read(car + 0x4D38, proxy) || !read(proxy + 8, actual) ||
+    if ((!colours.front && !colours.rear) || !context || !car ||
+        !read(car + 0x4D38, proxy) || !read(proxy + 8, actual) ||
         !valid_renderer(actual) || !read(actual + 0x1278, asset) || !asset) {
         clear_beam_preview();
         return;
     }
+    const auto pack = [](const bulbs::Colour& colour) {
+        if (!colour) return invalid_index;
+        return unsigned(colour->red) | (unsigned(colour->green) << 8) | (unsigned(colour->blue) << 16);
+    };
+    editor_context = context;
+    editor_car = car;
     renderer_asset = asset;
     renderer = actual;
-    packed_colour = unsigned(colour->red) | (unsigned(colour->green) << 8) | (unsigned(colour->blue) << 16);
+    packed_colours = pack(colours.front) | (std::uint64_t{pack(colours.rear)} << 32);
 }
 
 void clear_beam_preview() {
-    packed_colour = invalid_index;
+    packed_colours = no_colours;
     renderer = 0;
     renderer_asset = 0;
-    reported = false;
+    editor_context = 0;
+    editor_car = 0;
+    reported = 0;
 }

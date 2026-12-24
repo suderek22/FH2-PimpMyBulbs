@@ -2,9 +2,11 @@
 
 See the [specification](SPECIFICATION.md) for the Paint Car feature and acceptance tests.
 
-The 0.5.0 development build appends **PAINT HEADLIGHTS** and **PAINT TAILLIGHTS** after the six stock Paint Car tiles. Each tile has a dedicated lamp icon and opens the game's wheel-style Colour Select palette. The lamp actions intercept stock swatch preview and confirmation so those actions target lamp colours instead of wheel paint.
+The development build appends **PAINT HEADLIGHTS** and **PAINT TAILLIGHTS** after the six stock Paint Car tiles. Each tile has a dedicated lamp icon and opens the game's wheel-style Colour Select palette. The lamp actions intercept stock swatch preview and confirmation so those actions target lamp colours instead of wheel paint.
 
-Headlight swatch focus previews the projected beam colour on the editor vehicle. It temporarily tints only beam presets used exclusively by that vehicle's headlight records. The preview restores the presets and the headlight switch on exit. Lens and taillight colour, retention after leaving the picker, garage persistence and localized tile labels remain pending.
+Swatch focus previews projected beam colour on the editor vehicle. The renderer temporarily tints only presets used exclusively by the selected vehicle's corresponding lamp records. Rear recolouring requires a mapped stock tail light beam. Confirming retains the colour pair for the current editor vehicle. Back restores the last confirmed pair, and changing the editor vehicle clears the pair. The light switch returns to its prior setting when the picker closes. Lamp-surface recolouring, brake-light coverage and garage persistence remain pending.
+
+The tile labels use the active game text language through Platform API 10. The labels ship in all 16 player locales and use native wide strings in Paint Car.
 
 The community symbols identify `LiveryPaintSelect::Update`, `LiveryColorSelect::Update` and `GarageLiveryAsyncSaveTask::vf7` as starting points for tracing the editor, picker and save lifecycle. Their names alone do not establish where to append tiles or where the game signals a successful save. Those call paths, the garage instance identifiers, and the per-vehicle emitters and projection must be verified before wiring the callbacks.
 
@@ -14,7 +16,7 @@ The UI headlight state calls a stock on/off routine for the preview vehicle. The
 
 ## Build
 
-Use CMake, Ninja, an x64 Windows LLVM-MinGW toolchain, and the FH2 Mod Platform SDK. Set `FH2_PLATFORM_INCLUDE_DIR` to the SDK directory containing `fh2mod.h`.
+Use CMake, Ninja, an x64 Windows LLVM-MinGW toolchain, and the FH2 Mod Platform SDK with API 10 or later for translated labels. Set `FH2_PLATFORM_INCLUDE_DIR` to the SDK directory containing `fh2mod.h`.
 
 ```powershell
 cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32-clang++ "-DFH2_PLATFORM_INCLUDE_DIR=$env:FH2_PLATFORM_INCLUDE_DIR"
@@ -24,7 +26,7 @@ ctest --test-dir build --output-on-failure
 
 Each build embeds `suderek` as Author and CompanyName. FileVersion, ProductVersion and the loader registration version come from the CMake project version.
 
-For a selector test, copy `build/FH2PimpMyBulbs.dll` into Azimuth's `fh2-mods` directory and open Paint Car. Select **PAINT HEADLIGHTS** and move between bright swatches. Check the projected beam and the palette confirmation in the platform log. Back out and check that stock wheel paint remains intact. Set `PIMP_MY_BULBS_TRACE=OFF` at CMake configure time to build without the diagnostic probes.
+For a selector test, copy `build/FH2PimpMyBulbs.dll` into Azimuth's `fh2-mods` directory and open Paint Car. Confirm a colour for **PAINT HEADLIGHTS**, reopen its picker and move to another swatch, then press Back. Check that the first colour returns and stock wheel paint remains intact. Test **PAINT TAILLIGHTS** on a car with a mapped stock rear beam and check the platform log for the rear-beam upload. Set `PIMP_MY_BULBS_TRACE=OFF` at CMake configure time to build without the diagnostic probes.
 
 The original PNG art and its game-format copies are in `assets`. The two SwatchBin resources are embedded in the DLL and registered through FH2 Mod Platform. The conversion uses [FH2-Underglow's SwatchBin tool](https://github.com/qiangqiang101/FH2-Underglow/blob/main/tools/icontools/swatch.py).
 
