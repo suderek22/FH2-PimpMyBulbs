@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -9,6 +10,7 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <string>
 #include <tuple>
 
 namespace {
@@ -25,6 +27,7 @@ constexpr ULONGLONG vehicle_update_window_ms = 1500;
 constexpr ULONGLONG menu_entry_window_ms = 5000;
 constexpr std::size_t light_stride = 0x40;
 constexpr std::size_t mapping_stride = 24;
+constexpr std::size_t max_lamp_instances = 512;
 constexpr unsigned invalid_index = ~0u;
 
 struct Rgb {
@@ -34,6 +37,7 @@ struct Rgb {
 struct PresetChange {
     std::uintptr_t preset;
     Rgb before;
+    std::array<Rgb, 3> glow_layers;
     std::array<float, 2> daylight;
     unsigned references;
     bool rear;
@@ -49,6 +53,7 @@ struct LightLayout {
 constexpr LightLayout beam_layout{8, 0, 0, 0x38, 0xC0, 0x30, 0x50, 0x9C, 0x30, invalid_index};
 // GlowColour is copied from the parsed glow descriptor into the native preset.
 constexpr LightLayout glow_layout{0x18, 4, 0x678, 0x6B0, 0x120, 0xC, 0x10, 0x44, 0xEC, 0x7FFF};
+constexpr std::array<std::size_t, 3> glow_layer_offsets{0x58, 0x88, 0xB4};
 
 using Upload = void (*)(void*, void*);
 using GarageGetter = unsigned (*)(void*);
@@ -68,6 +73,7 @@ constexpr std::uint64_t no_colours = ~std::uint64_t{0};
 std::atomic<std::uint64_t> packed_colours{no_colours};
 std::atomic<unsigned> reported{0};
 std::atomic<unsigned> reported_glow{0};
+std::atomic<unsigned> reported_shared_glow{0};
 thread_local void* last_tinted_system = nullptr;
 std::mutex garage_mutex;
 std::map<CarKey, bulbs::Lighting> garage_colours;
@@ -224,15 +230,15 @@ std::size_t find_presets(std::uintptr_t system, std::uintptr_t car, std::uintptr
     if (!valid_renderer(car) || !read(car + 0x10, context) ||
         !read(context + 0x380, manager) || !read(manager + layout.manager, backing) || backing != system ||
         !read(car + 0x1278, asset) || !asset || (expected_asset && asset != expected_asset) ||
-        !read(asset + 0x4BE0, instances) || !instances.valid(8, 512) ||
+        !read(asset + 0x4BE0, instances) || !instances.valid(8, max_lamp_instances) ||
         !read(manager + 0x28, mappings) || !mappings.valid(mapping_stride, 100000) ||
         !read(system + layout.records, lights) || !lights.valid(light_stride, 100000) ||
         !read(system + layout.presets, presets) || !presets.valid(layout.stride, 100000)) return 0;
 
-    std::array<unsigned, 32> seen{};
+    std::array<unsigned, max_lamp_instances> seen{};
     std::size_t seen_count = 0;
     std::size_t count = 0;
-    for (auto entry = instances.start; entry < instances.end && seen_count < seen.size(); entry += 8) {
+    for (auto entry = instances.start; entry < instances.end; entry += 8) {
         std::uintptr_t instance = 0;
         std::uint16_t type = 0;
         unsigned handle = invalid_index, light = invalid_index, preset_index = invalid_index;
@@ -256,6 +262,7 @@ std::size_t find_presets(std::uintptr_t system, std::uintptr_t car, std::uintptr
         std::size_t i = 0;
         while (i < count && changes[i].preset != preset) ++i;
         if (i == count) {
+            if (count == changes.size()) return 0;
             changes[i].preset = preset;
             changes[i].rear = group == bulbs::LampGroup::taillights;
             if (!read(preset + layout.colour, changes[i].before) ||
@@ -271,6 +278,30 @@ std::size_t find_presets(std::uintptr_t system, std::uintptr_t car, std::uintptr
 float linear(unsigned channel) {
     const float value = static_cast<float>(channel) / 255.0f;
     return value <= 0.04045f ? value / 12.92f : std::pow((value + 0.055f) / 1.055f, 2.4f);
+}
+
+bool tint_glow_layers(PresetChange& change, const Rgb& tint) {
+    for (std::size_t i = 0; i < glow_layer_offsets.size(); ++i) {
+        if (!read(change.preset + glow_layer_offsets[i], change.glow_layers[i])) return false;
+    }
+
+    for (std::size_t i = 0; i < glow_layer_offsets.size(); ++i) {
+        const auto& stock = change.glow_layers[i];
+        const float strength = std::max({stock.r, stock.g, stock.b});
+        const Rgb layer{strength * tint.r, strength * tint.g, strength * tint.b};
+        if (write(change.preset + glow_layer_offsets[i], layer)) continue;
+        for (std::size_t j = 0; j < i; ++j) {
+            write(change.preset + glow_layer_offsets[j], change.glow_layers[j]);
+        }
+        return false;
+    }
+    return true;
+}
+
+void restore_glow_layers(const PresetChange& change) {
+    for (std::size_t i = 0; i < glow_layer_offsets.size(); ++i) {
+        write(change.preset + glow_layer_offsets[i], change.glow_layers[i]);
+    }
 }
 
 void upload_lamps(void* system, void* graphics, bool glow) {
@@ -306,17 +337,32 @@ void upload_lamps(void* system, void* graphics, bool glow) {
     unsigned groups = 0;
     if (colours != no_colours) {
         for (std::size_t i = 0; i < count; ++i) {
-            const auto& change = changes[i];
+            auto& change = changes[i];
             const auto colour = static_cast<unsigned>(change.rear ? colours >> 32 : colours);
             if (change.mixed_groups || colour == invalid_index) continue;
             const Rgb tint{linear(colour & 255), linear((colour >> 8) & 255), linear((colour >> 16) & 255)};
             unsigned users = 0;
             // A preset with any other consumer is ineligible for a temporary tint.
-            if (!read(change.preset + layout.users, users) || users != change.references ||
-                !write(change.preset + layout.colour, tint)) continue;
+            if (!read(change.preset + layout.users, users)) continue;
+            if (users != change.references) {
+                const unsigned group = change.rear ? 2u : 1u;
+                if (glow && !(reported_shared_glow.fetch_or(group) & group)) {
+                    const auto message = std::string(change.rear ? "Rear" : "Front") +
+                        " glow preset is shared. Matching lamp records " + std::to_string(change.references) +
+                        ", total references " + std::to_string(users) + ".";
+                    platform->log(mod, message.c_str());
+                }
+                continue;
+            }
+            if (!write(change.preset + layout.colour, tint)) continue;
+            if (glow && !tint_glow_layers(change, tint)) {
+                write(change.preset + layout.colour, change.before);
+                continue;
+            }
             constexpr std::array<float, 2> daylight{};
             if (editor_tint && !write(change.preset + layout.daylight, daylight)) {
                 write(change.preset + layout.colour, change.before);
+                if (glow) restore_glow_layers(change);
                 continue;
             }
             groups |= change.rear ? 2u : 1u;
@@ -332,6 +378,7 @@ void upload_lamps(void* system, void* graphics, bool glow) {
     original(system, graphics);
     for (std::size_t i = 0; i < applied; ++i) {
         write(changes[i].preset + layout.colour, changes[i].before);
+        if (glow) restore_glow_layers(changes[i]);
         if (editor_tint) write(changes[i].preset + layout.daylight, changes[i].daylight);
     }
     if (!groups) return;
