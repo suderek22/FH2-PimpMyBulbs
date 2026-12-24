@@ -2,7 +2,9 @@
 
 See the [specification](SPECIFICATION.md) for the Paint Car feature and acceptance tests.
 
-The 0.4.0 development build appends **Paint Headlights** and **Paint Taillights** after the six stock Paint Car tiles on the verified game build. Each tile opens a Windows RGB picker. The mod retains accepted selections independently for the current process and logs the RGB values. The tiles reuse the stock tint icon while the dedicated icons are pending. The native picker, per-car saving, lamp and beam updates, and localized tile labels remain pending.
+The 0.5.0 development build appends **PAINT HEADLIGHTS** and **PAINT TAILLIGHTS** after the six stock Paint Car tiles. Each tile has a dedicated lamp icon and opens the game's wheel-style Colour Select palette. The lamp actions intercept stock swatch preview and confirmation so those actions target lamp colours instead of wheel paint.
+
+Headlight swatch focus previews the projected beam colour on the editor vehicle. It temporarily tints only beam presets used exclusively by that vehicle's headlight records. The preview restores the presets and the headlight switch on exit. Lens and taillight colour, retention after leaving the picker, garage persistence and localized tile labels remain pending.
 
 The community symbols identify `LiveryPaintSelect::Update`, `LiveryColorSelect::Update` and `GarageLiveryAsyncSaveTask::vf7` as starting points for tracing the editor, picker and save lifecycle. Their names alone do not establish where to append tiles or where the game signals a successful save. Those call paths, the garage instance identifiers, and the per-vehicle emitters and projection must be verified before wiring the callbacks.
 
@@ -22,6 +24,8 @@ ctest --test-dir build --output-on-failure
 
 Each build embeds `suderek` as Author and CompanyName. FileVersion, ProductVersion and the loader registration version come from the CMake project version.
 
-For a selector test, copy `build/FH2PimpMyBulbs.dll` into Azimuth's `fh2-mods` directory and open Paint Car. Select each new tile and use the mouse or keyboard to confirm a different colour. Reopen each picker to see its current selection, and cancel a change to verify it leaves that selection intact. Check the platform log for both accepted RGB values. Set `PIMP_MY_BULBS_TRACE=OFF` at CMake configure time to build without the diagnostic probes.
+For a selector test, copy `build/FH2PimpMyBulbs.dll` into Azimuth's `fh2-mods` directory and open Paint Car. Select **PAINT HEADLIGHTS** and move between bright swatches. Check the projected beam and the palette confirmation in the platform log. Back out and check that stock wheel paint remains intact. Set `PIMP_MY_BULBS_TRACE=OFF` at CMake configure time to build without the diagnostic probes.
+
+The original PNG art and its game-format copies are in `assets`. The two SwatchBin resources are embedded in the DLL and registered through FH2 Mod Platform. The conversion uses [FH2-Underglow's SwatchBin tool](https://github.com/qiangqiang101/FH2-Underglow/blob/main/tools/icontools/swatch.py).
 
 The loader log confirmed all three original traces in 0.2.0 on FH2 Mod Platform 2.10.0. The 0.3.0 run confirmed the stock collection order and native focus callback. Each stock append site logs once per launch, with the index, internal identifier and numeric part ID.

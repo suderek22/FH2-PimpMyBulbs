@@ -2,7 +2,7 @@
 #include "lighting.h"
 
 #include <windows.h>
-#include <commdlg.h>
+#include "beam_preview.h"
 
 #include <array>
 #include <cstddef>
@@ -20,18 +20,23 @@ constexpr std::uintptr_t set_icon_rva = 0xD4AED0;
 constexpr std::uintptr_t select_part_rva = 0xD3DD30;
 constexpr std::uintptr_t after_stock_append_rva = 0xD4D22D;
 constexpr std::uintptr_t stock_item_vtable_rva = 0x2DFA738;
+constexpr std::uintptr_t swatch_focus_rva = 0xD36610;
+constexpr std::uintptr_t swatch_confirm_rva = 0xD36910;
+constexpr std::uintptr_t current_swatch_rva = 0xD29360;
+constexpr std::uintptr_t picker_destroy_rva = 0xAFA1C0;
+constexpr std::uintptr_t picker_ready_rva = 0xD3AC88;
+constexpr unsigned wheel_part = 13;
 constexpr unsigned first_custom_part = 0x504D4200;
 
 struct Tile {
     const char* id;
     const char* label;
-    const wchar_t* dialog_title;
-    bulbs::Colour colour;
+    const char* icon;
 };
 
 std::array<Tile, 2> tiles{{
-    {"PimpMyBulbs_Headlights", "Paint Headlights", L"Paint Headlights", {}},
-    {"PimpMyBulbs_Taillights", "Paint Taillights", L"Paint Taillights", {}},
+    {"PimpMyBulbs_Headlights", "PAINT HEADLIGHTS", "GAME:\\Media\\UI\\Textures\\Data_Bound\\PimpMyBulbs\\headlights.swatchbin"},
+    {"PimpMyBulbs_Taillights", "PAINT TAILLIGHTS", "GAME:\\Media\\UI\\Textures\\Data_Bound\\PimpMyBulbs\\taillights.swatchbin"},
 }};
 
 using Factory = void** (*)(void**, const unsigned*, const char*, const unsigned char*, void**);
@@ -40,12 +45,24 @@ using SetProperty = void (*)(void*, void**);
 using Insert = void (*)(void*, unsigned, void*);
 using Destroy = void (*)(void*);
 using SelectPart = void (*)(void*, unsigned, unsigned char, void**);
-using Release = void (*)(void*);
+using Focus = void (*)(void*, void*);
+using SceneAction = void (*)(void*);
+using CurrentSwatch = void** (*)(void*, void**);
 
 const FH2ModApi* platform = nullptr;
 FH2Mod* mod = nullptr;
 std::uintptr_t base = 0;
 void* select_original = nullptr;
+void* focus_original = nullptr;
+void* confirm_original = nullptr;
+void* destroy_original = nullptr;
+void* active_picker = nullptr;
+std::uintptr_t active_context = 0;
+std::uintptr_t preview_car = 0;
+unsigned active_group = 0;
+bool opening = false;
+std::uint8_t prior_headlights = 0;
+bool headlights_forced = false;
 
 template <typename T>
 T game_function(std::uintptr_t address) {
@@ -84,10 +101,8 @@ void append_tiles(FH2Context* ctx, void*) {
     std::uintptr_t collection_data = 0;
     std::uintptr_t insert = 0;
     std::uintptr_t stock_table = 0;
-    void* stock_icon = nullptr;
     unsigned count = 0;
     if (!read(ctx->rbx, stock_table) || stock_table != base + stock_item_vtable_rva ||
-        !read(ctx->rbx + 0x70, stock_icon) || !stock_icon ||
         !read(ctx->r15 + collection_offset, collection) || !collection ||
         !read(collection, collection_table) || !collection_table ||
         !read(collection + 0x50, collection_data) || !collection_data ||
@@ -99,8 +114,6 @@ void append_tiles(FH2Context* ctx, void*) {
     const auto make_text = game_function<MakeText>(make_text_rva);
     const auto set_title = game_function<SetProperty>(set_title_rva);
     const auto set_icon = game_function<SetProperty>(set_icon_rva);
-    // Reuse the stock tile's icon property during the selector prototype.
-    // The setter consumes one reference and retains its own.
     for (unsigned index = 0; index < items.size(); ++index) {
         const unsigned part = first_custom_part + index;
         const unsigned char available = 1;
@@ -113,10 +126,8 @@ void append_tiles(FH2Context* ctx, void*) {
         void* title = nullptr;
         make_text(&title, tiles[index].label);
         set_title(items[index], &title);
-        auto* icon_references = reinterpret_cast<volatile LONG*>(
-            static_cast<unsigned char*>(stock_icon) + 0x10);
-        InterlockedIncrement(icon_references);
-        void* icon = stock_icon;
+        void* icon = nullptr;
+        make_text(&icon, tiles[index].icon);
         set_icon(items[index], &icon);
     }
 
@@ -128,55 +139,117 @@ void append_tiles(FH2Context* ctx, void*) {
     platform->log(mod, "Added the headlight and taillight colour selectors to Paint Car.");
 }
 
-UINT_PTR CALLBACK picker_hook(HWND window, UINT message, WPARAM, LPARAM params) {
-    if (message == WM_INITDIALOG) {
-        const auto* picker = reinterpret_cast<const CHOOSECOLORW*>(params);
-        SetWindowTextW(window, reinterpret_cast<const wchar_t*>(picker->lCustData));
+void end_preview() {
+    clear_beam_preview();
+    std::uintptr_t current = 0;
+    if (headlights_forced && active_context && read(active_context + 0x6F0, current) &&
+        current == preview_car) {
+        game_function<void (*)(void*, unsigned char)>(0xF74EE0)(
+            reinterpret_cast<void*>(current), prior_headlights);
     }
-    return 0;
+    active_picker = nullptr;
+    active_context = 0;
+    preview_car = 0;
+    headlights_forced = false;
+    opening = false;
 }
 
-void choose_colour(Tile& tile) {
-    static std::array<COLORREF, 16> swatches{};
-    CHOOSECOLORW picker{};
-    picker.lStructSize = sizeof(picker);
-    picker.hwndOwner = GetActiveWindow();
-    picker.lpCustColors = swatches.data();
-    picker.Flags = CC_FULLOPEN | CC_RGBINIT | CC_ENABLEHOOK;
-    picker.lpfnHook = picker_hook;
-    picker.lCustData = reinterpret_cast<LPARAM>(tile.dialog_title);
-    const auto initial = tile.colour.value_or(bulbs::Rgb{255, 255, 255});
-    picker.rgbResult = RGB(initial.red, initial.green, initial.blue);
-    if (!ChooseColorW(&picker)) {
-        if (CommDlgExtendedError()) platform->log(mod, "The colour selector could not be opened.");
+bool read_swatch(void* scene, bulbs::Colour& colour) {
+    std::uintptr_t collection = 0;
+    std::uintptr_t sliders = 0;
+    const auto address = reinterpret_cast<std::uintptr_t>(scene);
+    if (!read(address + 0x448, collection) || !collection ||
+        !read(address + 0x450, sliders) || !sliders) return false;
+
+    void* item = nullptr;
+    game_function<CurrentSwatch>(current_swatch_rva)(scene, &item);
+    if (!item) return false;
+
+    // CarColorData owns the CLiveryColor at +0xB8. Its first RGB triplet
+    // starts at +0x14, as used by the game's own colour conversion routine.
+    std::uintptr_t native = 0;
+    bool ok = read(reinterpret_cast<std::uintptr_t>(item) + 0xB8, native);
+    colour.reset();
+    if (ok && native) {
+        bulbs::Rgb rgb{};
+        ok = read(native + 0x14, rgb);
+        if (ok) colour = rgb;
+    }
+    release_native_item(item);
+    return ok;
+}
+
+void picker_ready(FH2Context* ctx, void*) {
+    if (!opening) return;
+    std::uintptr_t context = 0;
+    if (!read(ctx->rdi + 0x410, context) || context != active_context) return;
+    active_picker = reinterpret_cast<void*>(ctx->rdi);
+    opening = false;
+    if (active_group == 0 && read(context + 0x6F0, preview_car) && preview_car &&
+        read(preview_car + 0x51A1, prior_headlights) && prior_headlights <= 1) {
+        game_function<void (*)(void*, unsigned char)>(0xF74EE0)(
+            reinterpret_cast<void*>(preview_car), 1);
+        headlights_forced = true;
+    }
+    platform->log(mod, "Opened the native Paint Car colour palette for the lamp tile.");
+}
+
+void focus_swatch(void* scene, void* sender) {
+    if (scene != active_picker && !opening) {
+        reinterpret_cast<Focus>(focus_original)(scene, sender);
+        return;
+    }
+    // A native paint preview would modify the wheel. The palette's own
+    // selection remains active while the lamp preview consumes it here.
+    if (scene == active_picker && active_group == 0) {
+        bulbs::Colour colour;
+        if (read_swatch(scene, colour)) set_beam_preview(preview_car, colour);
+    }
+}
+
+void confirm_swatch(void* scene) {
+    if (scene != active_picker) {
+        reinterpret_cast<SceneAction>(confirm_original)(scene);
         return;
     }
 
-    const auto value = picker.rgbResult;
-    tile.colour = bulbs::Rgb{GetRValue(value), GetGValue(value), GetBValue(value)};
-    char message[128];
-    std::snprintf(message, sizeof(message), "%s selected RGB %u, %u, %u for this session.",
-                  tile.label, static_cast<unsigned>(tile.colour->red),
-                  static_cast<unsigned>(tile.colour->green), static_cast<unsigned>(tile.colour->blue));
-    platform->log(mod, message);
+    std::uintptr_t table = 0;
+    std::uintptr_t close = 0;
+    if (!read(reinterpret_cast<std::uintptr_t>(scene), table) || !table ||
+        !read(table + 0x518, close) || !in_game_code(close)) return;
+
+    bulbs::Colour colour;
+    if (!read_swatch(scene, colour)) return;
+    if (colour) {
+        char message[128];
+        std::snprintf(message, sizeof(message), "%s native palette confirmed RGB %u, %u, %u.",
+                      tiles[active_group].label, static_cast<unsigned>(colour->red),
+                      static_cast<unsigned>(colour->green), static_cast<unsigned>(colour->blue));
+        platform->log(mod, message);
+    } else {
+        platform->log(mod, "The native palette confirmed the factory lamp colour.");
+    }
+    end_preview();
+    reinterpret_cast<SceneAction>(close)(scene);
+}
+
+void destroy_picker(void* scene) {
+    if (scene == active_picker) end_preview();
+    reinterpret_cast<SceneAction>(destroy_original)(scene);
 }
 
 void select_part(void* scene, unsigned part, unsigned char flag, void** payload) {
+    const auto original = reinterpret_cast<SelectPart>(select_original);
     if (part < first_custom_part || part - first_custom_part >= tiles.size()) {
-        reinterpret_cast<SelectPart>(select_original)(scene, part, flag, payload);
+        original(scene, part, flag, payload);
         return;
     }
 
-    // The stock handler consumes the temporary reference supplied by the
-    // caller. The prototype tiles have a null payload.
-    std::uintptr_t object = 0;
-    std::uintptr_t table = 0;
-    std::uintptr_t release = 0;
-    if (payload && read(reinterpret_cast<std::uintptr_t>(payload), object) && object &&
-        read(object, table) && table && read(table + 0x18, release) && in_game_code(release)) {
-        reinterpret_cast<Release>(release)(reinterpret_cast<void*>(object));
-    }
-    choose_colour(tiles[part - first_custom_part]);
+    end_preview();
+    if (!read(reinterpret_cast<std::uintptr_t>(scene) + 0x410, active_context) || !active_context) return;
+    active_group = part - first_custom_part;
+    opening = true;
+    original(scene, wheel_part, 1, payload);
 }
 
 } // namespace
@@ -199,11 +272,49 @@ void install_selector(const FH2ModApi& api, FH2Mod* handle, const void* image) {
         return;
     }
 
-    auto* select = api.hook_function(handle, "Paint Car custom colour selection",
-                                     game_function<void*>(select_part_rva),
-                                     reinterpret_cast<void*>(select_part), &select_original);
-    if (!select || !api.enable_hooks(handle, select)) return;
-    auto* append = api.hook_instruction(handle, "Paint Car custom tile append",
-                                       game_function<void*>(after_stock_append_rva), append_tiles, nullptr);
-    if (append) api.enable_hooks(handle, append);
+    if (!match(swatch_focus_rva, {0x40, 0x55, 0x53, 0x56, 0x57, 0x41, 0x54}) ||
+        !match(swatch_confirm_rva, {0x40, 0x55, 0x53, 0x56, 0x57, 0x41, 0x56}) ||
+        !match(current_swatch_rva, {0x48, 0x89, 0x54, 0x24, 0x10, 0x53, 0x55}) ||
+        !match(picker_destroy_rva, {0x48, 0x89, 0x4C, 0x24, 0x08, 0x57}) ||
+        !match(picker_ready_rva, {0x90, 0x48, 0x8B, 0x4D, 0xD0}) ||
+        !match(0xF74EE0, {0x88, 0x91, 0xA1, 0x51, 0, 0, 0xC3})) {
+        api.log(handle, "The native palette was disabled because its game code could not be verified.");
+        return;
+    }
+
+    auto hook = [&](const char* name, std::uintptr_t rva, auto callback, void** original) {
+        return api.hook_function(handle, name, game_function<void*>(rva),
+                                 reinterpret_cast<void*>(callback), original);
+    };
+    api.log(handle, "Installing the native Paint Car palette hooks.");
+    if (!hook("Paint Car lamp selection", select_part_rva, select_part, &select_original) ||
+        !hook("Lamp palette swatch focus", swatch_focus_rva, focus_swatch, &focus_original) ||
+        !hook("Lamp palette confirmation", swatch_confirm_rva, confirm_swatch, &confirm_original) ||
+        !hook("Lamp palette lifetime", picker_destroy_rva, destroy_picker, &destroy_original) ||
+        !api.hook_instruction(handle, "Lamp palette initialized",
+                              game_function<void*>(picker_ready_rva), picker_ready, nullptr) ||
+        !api.hook_instruction(handle, "Paint Car lamp tile append",
+                              game_function<void*>(after_stock_append_rva), append_tiles, nullptr)) return;
+
+    install_beam_preview(api, handle, image);
+    api.enable_hooks(handle, nullptr);
+}
+
+bool register_selector_icons(const FH2ModApi& api, FH2Mod* handle) {
+    HMODULE module = nullptr;
+    if (!api.set_file || !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                            reinterpret_cast<LPCWSTR>(&register_selector_icons), &module)) return false;
+    constexpr const char* paths[]{
+        "ui/textures/data_bound/PimpMyBulbs/headlights.swatchbin",
+        "ui/textures/data_bound/PimpMyBulbs/taillights.swatchbin",
+    };
+    for (unsigned index = 0; index < std::size(paths); ++index) {
+        HRSRC resource = FindResourceW(module, MAKEINTRESOURCEW(101 + index), MAKEINTRESOURCEW(10));
+        if (!resource) return false;
+        const DWORD size = SizeofResource(module, resource);
+        const void* data = LockResource(LoadResource(module, resource));
+        if (!data || !size || !api.set_file(handle, paths[index], data, size)) return false;
+    }
+    return true;
 }
