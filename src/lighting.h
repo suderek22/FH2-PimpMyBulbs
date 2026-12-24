@@ -14,11 +14,18 @@ struct Rgb {
 
 using Colour = std::optional<Rgb>;
 
+struct GlassTint {
+    Rgb colour;
+    std::uint8_t opacity;
+};
+
 enum class LampGroup { headlights, taillights };
 
 struct Lighting {
     Colour front;
     Colour rear;
+    std::optional<GlassTint> front_glass;
+    std::optional<GlassTint> rear_glass;
 };
 
 struct GarageKey {

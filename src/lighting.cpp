@@ -12,11 +12,15 @@
 namespace bulbs {
 namespace {
 
-// Four-byte signature, version, then a presence byte and RGB triple for each group.
-using Record = std::array<std::uint8_t, 13>;
-constexpr Record empty_record{'P', 'M', 'B', 'L', 1};
+// Version 1 stores two optional RGB lamp colours. Version 2 appends two
+// optional RGB glass tints with an independent opacity byte per lens group.
+using Record = std::array<std::uint8_t, 23>;
+constexpr Record empty_record{'P', 'M', 'B', 'L'};
+constexpr std::size_t lamp_record_size = 13;
 constexpr std::size_t front_offset = 5;
 constexpr std::size_t rear_offset = 9;
+constexpr std::size_t front_glass_offset = lamp_record_size;
+constexpr std::size_t rear_glass_offset = 18;
 
 Colour decode(const Record& bytes, std::size_t offset) {
     if (bytes[offset] == 0) return {};
@@ -29,6 +33,18 @@ void encode(Record& bytes, std::size_t offset, const Colour& colour) {
     bytes[offset + 1] = colour->red;
     bytes[offset + 2] = colour->green;
     bytes[offset + 3] = colour->blue;
+}
+
+std::optional<GlassTint> decode_glass(const Record& bytes, std::size_t offset) {
+    const auto colour = decode(bytes, offset);
+    if (!colour) return {};
+    return GlassTint{*colour, bytes[offset + 4]};
+}
+
+void encode_glass(Record& bytes, std::size_t offset, const std::optional<GlassTint>& tint) {
+    if (!tint) return;
+    encode(bytes, offset, tint->colour);
+    bytes[offset + 4] = tint->opacity;
 }
 
 Colour& select(Lighting& lighting, LampGroup group) {
@@ -51,14 +67,22 @@ std::filesystem::path LightingStore::record_path(GarageKey key) const {
 Lighting LightingStore::load(GarageKey key) const {
     std::ifstream input(record_path(key), std::ios::binary);
     Record bytes{};
-    if (!input.read(reinterpret_cast<char*>(bytes.data()), bytes.size()) ||
-        input.peek() != std::char_traits<char>::eof()) return {};
-
-    for (std::size_t i = 0; i < front_offset; ++i) {
+    if (!input.read(reinterpret_cast<char*>(bytes.data()), lamp_record_size)) return {};
+    for (std::size_t i = 0; i < front_offset - 1; ++i) {
         if (bytes[i] != empty_record[i]) return {};
     }
+    const auto version = bytes[front_offset - 1];
+    if (version == 2) {
+        if (!input.read(reinterpret_cast<char*>(bytes.data() + lamp_record_size),
+                        bytes.size() - lamp_record_size) ||
+            bytes[front_glass_offset] > 1 || bytes[rear_glass_offset] > 1) return {};
+    } else if (version != 1) {
+        return {};
+    }
+    if (input.peek() != std::char_traits<char>::eof()) return {};
     if (bytes[front_offset] > 1 || bytes[rear_offset] > 1) return {};
-    return {decode(bytes, front_offset), decode(bytes, rear_offset)};
+    return {decode(bytes, front_offset), decode(bytes, rear_offset),
+            decode_glass(bytes, front_glass_offset), decode_glass(bytes, rear_glass_offset)};
 }
 
 bool LightingStore::save(GarageKey key, const Lighting& lighting) const {
@@ -68,8 +92,13 @@ bool LightingStore::save(GarageKey key, const Lighting& lighting) const {
 
     const auto destination = record_path(key);
     Record bytes = empty_record;
+    const bool has_glass = lighting.front_glass || lighting.rear_glass;
+    bytes[front_offset - 1] = has_glass ? 2 : 1;
+    const DWORD record_size = has_glass ? static_cast<DWORD>(bytes.size()) : lamp_record_size;
     encode(bytes, front_offset, lighting.front);
     encode(bytes, rear_offset, lighting.rear);
+    encode_glass(bytes, front_glass_offset, lighting.front_glass);
+    encode_glass(bytes, rear_glass_offset, lighting.rear_glass);
 
     wchar_t temporary[MAX_PATH]{};
     if (!GetTempFileNameW(directory_.c_str(), L"pmb", 0, temporary)) return false;
@@ -79,8 +108,8 @@ bool LightingStore::save(GarageKey key, const Lighting& lighting) const {
                               FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file != INVALID_HANDLE_VALUE) {
         DWORD count = 0;
-        written = WriteFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &count, nullptr)
-                  && count == bytes.size() && FlushFileBuffers(file);
+        written = WriteFile(file, bytes.data(), record_size, &count, nullptr)
+                  && count == record_size && FlushFileBuffers(file);
         CloseHandle(file);
     }
 

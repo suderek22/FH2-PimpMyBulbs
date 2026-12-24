@@ -12,6 +12,8 @@ Add **Tint Headlight Glass** and **Tint Taillight Glass** after the two lamp-col
 
 Resolve lens meshes from the installed car's active scene parts. The local car archives use `glassLHL` and `glassRHL` for front lenses, `glassLTL` and `glassRTL` for rear lenses, and both `glassCTL` and `glassCHMSL` for centre brake lenses. Some cars use custom rear meshes. Match the scene part and its material slot together, since the material preset names can be shared across lenses. Verify that changing one owned car's lens leaves another instance of the same model, the window glass and the brake intensity unchanged.
 
+The inspected Alfa's clear, tinted and red lens presets share the `gls_ch2glossopacityemissive` shader. Its windshield uses `car_windsheild`. The glass shader's PC reflection includes `GlassColorColorParam`, `OpacityColorMultiply_floatVal` and `OpacityA_floatVal`. Verify the Azimuth runtime bindings before writing either parameter. The two glass selections use the same local owned-car record as bulb colours, with optional RGB and opacity for each lens group. Existing lamp-only records remain readable.
+
 ## Lighting and persistence
 
 - Apply the headlight colour to the active headlamp emitters and their projected beams, including any low and high beam variants the car uses. Apply the taillight colour to the tail and brake emitters and the rear light spill the game already renders. Preserve brake intensity changes. On vehicles with a shared rear emitter, keep signalling and reverse functions distinct and restore the appropriate tint when the emitter returns to tail or brake duty.
