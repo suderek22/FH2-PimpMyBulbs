@@ -1,4 +1,5 @@
 #include "fh2mod.h"
+#include "selector.h"
 
 #include <windows.h>
 
@@ -177,6 +178,10 @@ DWORD WINAPI check_game(LPVOID) {
     }
 
     platform->log(mod, "The FH2 game image was verified.");
+    // Let the platform's startup hook registrations settle before installing
+    // the palette group on loader builds that start many mod workers at once.
+    Sleep(8000);
+    install_selector(*platform, mod, image);
 #if PIMP_MY_BULBS_TRACE
     install_probes(image);
 #endif
@@ -195,8 +200,9 @@ FH2MOD_EXPORT int fh2mod_init(const FH2ModApi* api) {
     info.name = "FH2 Pimp My Bulbs";
     info.version = PIMP_MY_BULBS_VERSION;
     info.platform_version = minimum_platform;
-    info.description = "Development build for Paint Car headlight and taillight colour.";
-    info.offline_only = 1;
+    info.description = "Paint headlight and taillight bulbs, beams, and glass for each owned car.";
+    info.github_repo = "suderek22/FH2-PimpMyBulbs";
+    info.check_updates = 1;
     mod = api->register_mod(&info);
     if (!mod) return 0;
 
@@ -206,6 +212,10 @@ FH2MOD_EXPORT int fh2mod_init(const FH2ModApi* api) {
     }
 
     platform = api;
+    if (!register_selector_icons(*api, mod)) {
+        api->log(mod, "The Paint Car selector icons could not be registered.");
+        return 0;
+    }
     if (HANDLE worker = CreateThread(nullptr, 0, check_game, nullptr, 0, nullptr)) {
         CloseHandle(worker);
     } else {

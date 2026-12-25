@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="370" viewBox="0 0 1200 370" role="img">
+<title>COLOUR YOUR LIGHTS</title>
+<rect width="1200" height="370" fill="#1c212a"/>
+<path d="M845 8H1200V140H966Z" fill="#262a35"/>
+<path d="m1030 8 72 72m-24-72 72 72m-24-72 72 72" fill="none" stroke="#3a4050" stroke-width="2"/>
+<rect width="1200" height="8" fill="#f3e856"/>
+<g font-family="Segoe UI, Arial, sans-serif">
+<text x="54" y="80" fill="#fbf8ef" font-size="44" font-weight="700">COLOUR YOUR LIGHTS</text>
+<text x="55" y="123" fill="#cbd0d5" font-size="23">DESIGN EDITOR  /  PAINT CAR</text>
+<rect x="54" y="150" width="528" height="164" rx="13" fill="#282e38" stroke="#484e59" stroke-width="2"/>
+<path d="M57 164v135" stroke="#f3e856" stroke-width="5"/>
+<text x="78" y="187" fill="#f3e856" font-size="18" font-weight="700">FRONT</text>
+<text x="78" y="230" fill="#fbf8ef" font-size="28" font-weight="700">Paint Headlights</text>
+<text x="78" y="264" fill="#cbd0d5" font-size="20">Choose a swatch or open Fine Tune.</text>
+<text x="78" y="291" fill="#cbd0d5" font-size="20">Changes the front bulbs, beams and glass.</text>
+<rect x="606" y="150" width="528" height="164" rx="13" fill="#282e38" stroke="#484e59" stroke-width="2"/>
+<path d="M609 164v135" stroke="#71dec0" stroke-width="5"/>
+<text x="630" y="187" fill="#71dec0" font-size="18" font-weight="700">REAR</text>
+<text x="630" y="230" fill="#fbf8ef" font-size="28" font-weight="700">Paint Taillights</text>
+<text x="630" y="264" fill="#cbd0d5" font-size="20">Choose a separate rear colour.</text>
+<text x="630" y="291" fill="#cbd0d5" font-size="20">Includes supported brake lights and glass.</text>
+</g></svg>

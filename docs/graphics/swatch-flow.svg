@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="370" viewBox="0 0 1200 370" role="img">
+<title>PREVIEW, SAVE OR RESET</title>
+<rect width="1200" height="370" fill="#1c212a"/>
+<path d="M845 8H1200V140H966Z" fill="#262a35"/>
+<path d="m1030 8 72 72m-24-72 72 72m-24-72 72 72" fill="none" stroke="#3a4050" stroke-width="2"/>
+<rect width="1200" height="8" fill="#f3e856"/>
+<g font-family="Segoe UI, Arial, sans-serif">
+<text x="54" y="80" fill="#fbf8ef" font-size="44" font-weight="700">PREVIEW, SAVE OR RESET</text>
+<text x="55" y="123" fill="#cbd0d5" font-size="23">COLOUR SELECT  /  SAVED PER OWNED CAR</text>
+<rect x="54" y="150" width="344" height="164" rx="13" fill="#282e38" stroke="#484e59" stroke-width="2"/>
+<path d="M57 164v135" stroke="#f3e856" stroke-width="5"/>
+<text x="78" y="187" fill="#f3e856" font-size="18" font-weight="700">MOVE</text>
+<text x="78" y="230" fill="#fbf8ef" font-size="28" font-weight="700">Preview</text>
+<text x="78" y="264" fill="#cbd0d5" font-size="20">See the colour on your car</text>
+<text x="78" y="291" fill="#cbd0d5" font-size="20">while you browse.</text>
+<rect x="422" y="150" width="344" height="164" rx="13" fill="#282e38" stroke="#484e59" stroke-width="2"/>
+<path d="M425 164v135" stroke="#71dec0" stroke-width="5"/>
+<text x="446" y="187" fill="#71dec0" font-size="18" font-weight="700">CONFIRM</text>
+<text x="446" y="230" fill="#fbf8ef" font-size="28" font-weight="700">Keep the colour</text>
+<text x="446" y="264" fill="#cbd0d5" font-size="20">Use it in free roam</text>
+<text x="446" y="291" fill="#cbd0d5" font-size="20">and Photo Mode.</text>
+<rect x="790" y="150" width="344" height="164" rx="13" fill="#282e38" stroke="#484e59" stroke-width="2"/>
+<path d="M793 164v135" stroke="#fa91be" stroke-width="5"/>
+<text x="814" y="187" fill="#fa91be" font-size="18" font-weight="700">SELECT NONE</text>
+<text x="814" y="230" fill="#fbf8ef" font-size="28" font-weight="700">Factory colour</text>
+<text x="814" y="264" fill="#cbd0d5" font-size="20">Restore this lamp group</text>
+<text x="814" y="291" fill="#cbd0d5" font-size="20">to its stock appearance.</text>
+</g></svg>

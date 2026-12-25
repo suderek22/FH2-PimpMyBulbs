@@ -68,6 +68,8 @@ int main() {
     check(!saved.front && is_colour(saved.rear, red), "Factory reset must affect only its own group");
 
     const auto path = std::filesystem::directory_iterator(directory)->path();
+    check(std::filesystem::file_size(path) == 13 && !saved.front_glass && !saved.rear_glass,
+          "Existing lamp-only records must stay compatible");
     const HANDLE locked = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     check(locked != INVALID_HANDLE_VALUE, "Could not set up a failed replacement");
@@ -79,9 +81,27 @@ int main() {
     edit.discard();
     check(!edit.visible().front && is_colour(store.load(car).rear, red), "Failed save changed the saved record");
 
+    saved = store.load(car);
+    saved.front_glass = GlassTint{blue, 61};
+    saved.rear_glass = GlassTint{red, 173};
+    check(store.save(car, saved), "Glass tints failed to save");
+    saved = store.load(car);
+    check(!saved.front && is_colour(saved.rear, red), "Adding glass tints changed the bulb colours");
+    check(saved.front_glass && is_colour(saved.front_glass->colour, blue) && saved.front_glass->opacity == 61,
+          "Front glass tint did not round-trip");
+    check(saved.rear_glass && is_colour(saved.rear_glass->colour, red) && saved.rear_glass->opacity == 173,
+          "Rear glass tint did not round-trip");
+    LightingEdit tinted(car, saved);
+    tinted.begin_picker(LampGroup::headlights);
+    tinted.preview(red);
+    tinted.confirm_picker();
+    check(tinted.save(store) && store.load(car).front_glass && store.load(car).rear_glass,
+          "Saving a bulb colour discarded glass tints");
+
     std::ofstream(path, std::ios::binary | std::ios::trunc) << "invalid";
     saved = store.load(car);
-    check(!saved.front && !saved.rear, "Invalid records must fall back to factory colours");
+    check(!saved.front && !saved.rear && !saved.front_glass && !saved.rear_glass,
+          "Invalid records must fall back to factory colours");
     check(std::filesystem::remove(path), "Could not remove the test record");
     check(std::filesystem::remove(directory), "Test storage still contains temporary files");
 }
