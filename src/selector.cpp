@@ -30,6 +30,10 @@ constexpr std::uintptr_t picker_ready_rva = 0xD3AC88;
 constexpr std::uintptr_t camera_call_rva = 0xD4A49B;
 constexpr std::uintptr_t camera_manager_rva = 0x34E4588;
 constexpr std::uintptr_t set_camera_rva = 0xB693E0;
+constexpr std::uintptr_t fine_preview_call_rva = 0xDCFC60;
+constexpr std::uintptr_t fine_back_call_rva = 0xD36C44;
+constexpr std::uintptr_t fine_accept_call_rva = 0xD36DF1;
+constexpr std::uintptr_t colour_handle_cleanup_rva = 0x1DD1100;
 constexpr unsigned wheel_part = 13;
 constexpr unsigned first_custom_part = 0x504D4200;
 
@@ -65,6 +69,9 @@ void* focus_original = nullptr;
 void* confirm_original = nullptr;
 void* destroy_original = nullptr;
 void* camera_original = nullptr;
+void* fine_preview_original = nullptr;
+void* fine_back_original = nullptr;
+void* fine_accept_original = nullptr;
 void* active_picker = nullptr;
 std::uintptr_t active_context = 0;
 std::uintptr_t preview_car = 0;
@@ -75,6 +82,8 @@ bool headlights_forced = false;
 std::uintptr_t editor_context = 0;
 std::uintptr_t editor_car = 0;
 bulbs::Lighting confirmed;
+bulbs::Colour adjusted_colour;
+bulbs::Colour adjusted_base;
 
 template <typename T>
 T game_function(std::uintptr_t address) {
@@ -196,6 +205,21 @@ void end_preview() {
     preview_car = 0;
     headlights_forced = false;
     opening = false;
+    adjusted_colour.reset();
+    adjusted_base.reset();
+}
+
+bool read_native_colour(std::uintptr_t native, bulbs::Colour& colour) {
+    colour.reset();
+    if (!native) return true;
+    std::uint8_t present = 0;
+    if (!read(native + 0x10, present)) return false;
+    if (present) {
+        bulbs::Rgb rgb{};
+        if (!read(native + 0x14, rgb)) return false;
+        colour = rgb;
+    }
+    return true;
 }
 
 bool read_swatch(void* scene, bulbs::Colour& colour) {
@@ -212,28 +236,71 @@ bool read_swatch(void* scene, bulbs::Colour& colour) {
     // The game checks CLiveryColor's first-channel presence byte before
     // converting its RGB. None can have a colour object with no active channel.
     std::uintptr_t native = 0;
-    bool ok = read(reinterpret_cast<std::uintptr_t>(item) + 0xB8, native);
-    colour.reset();
-    if (ok && native) {
-        std::uint8_t present = 0;
-        ok = read(native + 0x10, present);
-        if (ok && present) {
-            bulbs::Rgb rgb{};
-            ok = read(native + 0x14, rgb);
-            if (ok) colour = rgb;
-        }
-    }
+    const bool ok = read(reinterpret_cast<std::uintptr_t>(item) + 0xB8, native) &&
+                    read_native_colour(native, colour);
     release_native_item(item);
     return ok;
+}
+
+void use_adjusted_colour(bulbs::Colour& colour) {
+    if (!adjusted_colour) return;
+    if (colour && adjusted_base && colour->red == adjusted_base->red &&
+        colour->green == adjusted_base->green && colour->blue == adjusted_base->blue) {
+        colour = adjusted_colour;
+    } else {
+        adjusted_colour.reset();
+        adjusted_base.reset();
+    }
+}
+
+void preview_colour(const bulbs::Colour& colour) {
+    auto preview = confirmed;
+    (active_group == 0 ? preview.front : preview.rear) = colour;
+    set_beam_preview(active_context, preview_car, preview);
 }
 
 bool preview_swatch(void* scene) {
     bulbs::Colour colour;
     if (!read_swatch(scene, colour)) return false;
-    auto preview = confirmed;
-    (active_group == 0 ? preview.front : preview.rear) = colour;
-    set_beam_preview(active_context, preview_car, preview);
+    use_adjusted_colour(colour);
+    preview_colour(colour);
     return true;
+}
+
+enum class FineAction { preview, back, accept };
+
+template <FineAction action>
+void handle_fine_tune(void* context, void* colour_handle) {
+    using Apply = void (*)(void*, void*);
+    void* original = action == FineAction::preview ? fine_preview_original :
+                     action == FineAction::back ? fine_back_original : fine_accept_original;
+    std::uintptr_t current = 0;
+    if (!active_picker || reinterpret_cast<std::uintptr_t>(context) != active_context ||
+        !read(active_context + 0x6F0, current) || !current || current != preview_car) {
+        reinterpret_cast<Apply>(original)(context, colour_handle);
+        return;
+    }
+
+    // The paint callee consumes the native colour handle. Match its release
+    // sequence when routing the action to the lamp preview.
+    std::uintptr_t native = 0, table = 0, release = 0;
+    void* cleanup = nullptr;
+    if (!read(reinterpret_cast<std::uintptr_t>(colour_handle) + 0x28, native) ||
+        !read(base + colour_handle_cleanup_rva, cleanup) || !cleanup ||
+        (native && (!read(native, table) || !read(table + 0x18, release) || !in_game_code(release)))) return;
+    bulbs::Colour colour;
+    const bool valid = read_native_colour(native, colour);
+    if (native) reinterpret_cast<SceneAction>(release)(reinterpret_cast<void*>(native));
+    reinterpret_cast<SceneAction>(cleanup)(colour_handle);
+
+    if constexpr (action == FineAction::back) {
+        preview_swatch(active_picker);
+    } else if (valid) {
+        if constexpr (action == FineAction::accept) {
+            if (read_swatch(active_picker, adjusted_base)) adjusted_colour = colour;
+        }
+        preview_colour(colour);
+    }
 }
 
 void picker_ready(FH2Context* ctx, void*) {
@@ -279,6 +346,7 @@ void confirm_swatch(void* scene) {
 
     bulbs::Colour colour;
     if (!read_swatch(scene, colour)) return;
+    use_adjusted_colour(colour);
     if (active_group == 0) confirmed.front = colour;
     else confirmed.rear = colour;
     remember_car_colours(editor_car, confirmed);
@@ -342,6 +410,10 @@ void install_selector(const FH2ModApi& api, FH2Mod* handle, const void* image) {
         !match(current_swatch_rva, {0x48, 0x89, 0x54, 0x24, 0x10, 0x53, 0x55}) ||
         !match(picker_destroy_rva, {0x48, 0x89, 0x4C, 0x24, 0x08, 0x57}) ||
         !match(picker_ready_rva, {0x90, 0x48, 0x8B, 0x4D, 0xD0}) ||
+        !match(fine_preview_call_rva, {0xE8, 0xBB, 0x5E, 0x52, 0xFF}) ||
+        !match(fine_back_call_rva, {0xE8, 0xD7, 0xEE, 0x5B, 0xFF}) ||
+        !match(fine_accept_call_rva, {0xE8, 0x2A, 0xED, 0x5B, 0xFF}) ||
+        !match(0x2F5ED2, {0xFF, 0x15, 0x28, 0xB2, 0xAD, 0x01}) ||
         !match(camera_call_rva, {0xE8, 0x40, 0xEF, 0xE1, 0xFF}) ||
         !match(set_camera_rva, {0x48, 0x8B, 0xC4, 0x57, 0x48, 0x83, 0xEC, 0x60}) ||
         !match(0xF74EE0, {0x88, 0x91, 0xA1, 0x51, 0, 0, 0xC3})) {
@@ -358,6 +430,12 @@ void install_selector(const FH2ModApi& api, FH2Mod* handle, const void* image) {
         !hook("Lamp palette swatch focus", swatch_focus_rva, focus_swatch, &focus_original) ||
         !hook("Lamp palette confirmation", swatch_confirm_rva, confirm_swatch, &confirm_original) ||
         !hook("Lamp palette lifetime", picker_destroy_rva, destroy_picker, &destroy_original) ||
+        !api.hook_call(handle, "Lamp fine-tune preview", game_function<void*>(fine_preview_call_rva),
+                       reinterpret_cast<void*>(handle_fine_tune<FineAction::preview>), &fine_preview_original) ||
+        !api.hook_call(handle, "Lamp fine-tune back", game_function<void*>(fine_back_call_rva),
+                       reinterpret_cast<void*>(handle_fine_tune<FineAction::back>), &fine_back_original) ||
+        !api.hook_call(handle, "Lamp fine-tune acceptance", game_function<void*>(fine_accept_call_rva),
+                       reinterpret_cast<void*>(handle_fine_tune<FineAction::accept>), &fine_accept_original) ||
         !api.hook_call(handle, "Paint Car lamp camera", game_function<void*>(camera_call_rva),
                        reinterpret_cast<void*>(focus_camera), &camera_original) ||
         !api.hook_instruction(handle, "Lamp palette initialized",

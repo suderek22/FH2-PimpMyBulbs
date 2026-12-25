@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(FH2PimpMyBulbs VERSION 0.11.3 LANGUAGES CXX RC)
+project(FH2PimpMyBulbs VERSION 0.11.4 LANGUAGES CXX RC)
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "FH2 Pimp My Bulbs requires a Windows x64 toolchain")
