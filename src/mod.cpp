@@ -200,8 +200,9 @@ FH2MOD_EXPORT int fh2mod_init(const FH2ModApi* api) {
     info.name = "FH2 Pimp My Bulbs";
     info.version = PIMP_MY_BULBS_VERSION;
     info.platform_version = minimum_platform;
-    info.description = "Development selectors for Paint Car headlight and taillight colour.";
-    info.offline_only = 1;
+    info.description = "Paint headlight and taillight bulbs, beams, and glass for each owned car.";
+    info.github_repo = "suderek22/FH2-PimpMyBulbs";
+    info.check_updates = 1;
     mod = api->register_mod(&info);
     if (!mod) return 0;
 
