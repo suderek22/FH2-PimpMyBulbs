@@ -308,15 +308,22 @@ bool apply_glass_opacity(GlassMaterialSlot slot, float opacity) {
         dirty < base + 0x1000 || dirty >= base + 0x1DB4000) return false;
     using EnsureParameter = bool (*)(void*, int, unsigned);
     const auto stock_value = material_parameter(slot.stock, 1, opacity_parameter);
-    if (stock_value && material_parameter(material, 1, opacity_parameter) == stock_value) {
+    auto value = material_parameter(material, 1, opacity_parameter);
+    if (stock_value && value == stock_value) {
         // The native material clone can still reference the stock parameter.
         // Detach that reference from the private material before creating its value.
         remove_material_parameter(material, 1, opacity_parameter);
+        value = 0;
     }
-    reinterpret_cast<EnsureParameter>(base + ensure_material_parameter_rva)(
-        reinterpret_cast<void*>(material), 1, opacity_parameter);
-    const auto value = material_parameter(material, 1, opacity_parameter);
-    if (!value || value == stock_value || !write(value, opacity)) return false;
+    if (!value) {
+        reinterpret_cast<EnsureParameter>(base + ensure_material_parameter_rva)(
+            reinterpret_cast<void*>(material), 1, opacity_parameter);
+        value = material_parameter(material, 1, opacity_parameter);
+    }
+    float current = 0;
+    if (!value || value == stock_value || !read(value, current)) return false;
+    if (current == opacity) return true;
+    if (!write(value, opacity)) return false;
     reinterpret_cast<void (*)(void*, bool)>(dirty)(reinterpret_cast<void*>(material), true);
     return true;
 }
@@ -342,11 +349,13 @@ void apply_glass_colours(std::uintptr_t system, std::uintptr_t presentation,
                   driven_state.asset == asset ? driven_state :
                   editor ? editor_state : driven_state;
     if (asset != state.asset) state = {asset};
-    if (colours == state.applied && !state.pending) return;
+    if (colours == no_colours && state.applied == no_colours && !state.pending) return;
     const auto now = GetTickCount64();
     if (colours == state.requested && now < state.next_retry) return;
     state.requested = colours;
-    state.next_retry = now + 500;
+    // The renderer can rebuild its lens instances and discard private
+    // overrides without changing either the car asset or the saved swatch.
+    state.next_retry = now + 250;
 
     // This helper is called by the stock car user-colour path. It clones the
     // selected model's material on its first override, then updates the named vector.
@@ -363,7 +372,8 @@ void apply_glass_colours(std::uintptr_t system, std::uintptr_t presentation,
         const unsigned shift = group == GlassModel::front ? 0u : 32u;
         const unsigned group_bit = shift ? 2u : 1u;
         const auto requested = static_cast<unsigned>(colours >> shift);
-        if (requested == static_cast<unsigned>(state.applied >> shift) && !(state.pending & group_bit)) return;
+        if (requested == invalid_index && requested == static_cast<unsigned>(state.applied >> shift) &&
+            !(state.pending & group_bit)) return;
         std::uintptr_t instance = 0, definition = 0, entries = 0, names = 0;
         std::size_t draw_count = 0, name_count = 0;
         if (!read(model + 0x28, instance) || !instance || !read(instance + 0x48, definition) || !definition ||
@@ -414,9 +424,11 @@ void apply_glass_colours(std::uintptr_t system, std::uintptr_t presentation,
                         linear((requested >> 16) & 255), 1.0f};
                 opacity = painted_glass_opacity;
             }
-            // The helper may return false when the colour already matches. The
-            // private material still needs its opacity updated in that case.
-            set_colour(reinterpret_cast<void*>(model), key, &parameter, rgba.data());
+            const auto colour_value = material_parameter(material_override, 3, glass_colour_parameter);
+            std::array<float, 4> current{};
+            if (!colour_value || !read(colour_value, current) || current != rgba) {
+                set_colour(reinterpret_cast<void*>(model), key, &parameter, rgba.data());
+            }
             if (apply_glass_opacity(slot, opacity)) groups |= group_bit;
             else failed_groups |= group_bit;
         }
