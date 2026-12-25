@@ -299,7 +299,7 @@ GlassMaterialSlot find_glass_material(std::uintptr_t model, const GameString* ke
     return {stock, overrides.start + index * 0x78};
 }
 
-bool apply_glass_opacity(GlassMaterialSlot slot, float opacity) {
+bool apply_glass_opacity(GlassMaterialSlot slot, float opacity, bool& changed) {
     std::uintptr_t material = 0;
     if (!read(slot.override_slot, material) || !material || material == slot.stock) return false;
 
@@ -325,7 +325,34 @@ bool apply_glass_opacity(GlassMaterialSlot slot, float opacity) {
     if (current == opacity) return true;
     if (!write(value, opacity)) return false;
     reinterpret_cast<void (*)(void*, bool)>(dirty)(reinterpret_cast<void*>(material), true);
+    changed = true;
     return true;
+}
+
+void refresh_glass_model(std::uintptr_t model) {
+    std::uintptr_t table = 0, self = 0, scene = 0, owner = 0, is_visible = 0;
+    std::uint16_t active = 0, model_mask = 0;
+    std::uint8_t alternate = 0;
+    if (!read(model, table) || table != base + 0x2EA8B68 ||
+        !read(model + 0x588, self) || !self || self + 0x10 != model ||
+        !read(model + 0x318, scene) || !scene || !read(scene + 0x40, owner) || !owner ||
+        !read(owner + 0xA0, active) || !read(model + 0x1C2, model_mask) ||
+        !read(model + 0x330, alternate) || !read(table + 0xC0, is_visible) ||
+        is_visible < base + 0x1000 || is_visible >= base + 0x1DB4000) return;
+    const auto mask = static_cast<std::uint16_t>(active & model_mask);
+    if (!mask) return;
+    // Match CarRenderModel11's user-colour invalidation for both draw groups.
+    constexpr std::array<std::uintptr_t, 2> passes{0xE3C, 0xE64};
+    constexpr std::array<std::uintptr_t, 2> masks{0xE24, 0xE4C};
+    for (std::size_t i = 0; i < passes.size(); ++i) {
+        unsigned pass = 0;
+        std::uint16_t queued = 0;
+        if (!read(owner + passes[i], pass) || pass > 1 || !read(owner + masks[i], queued)) continue;
+        if (pass == 0 ? !reinterpret_cast<bool (*)(void*)>(is_visible)(reinterpret_cast<void*>(model))
+                      : !alternate) continue;
+        write(owner + masks[i], static_cast<std::uint16_t>(queued | mask));
+        write(model + 0x350 + pass * sizeof(unsigned), 1u);
+    }
 }
 
 void apply_glass_colours(std::uintptr_t system, std::uintptr_t presentation,
@@ -381,6 +408,7 @@ void apply_glass_colours(std::uintptr_t system, std::uintptr_t presentation,
             draw_count > 256 || !read(definition + 0xD8, names) || !names ||
             !read(definition + 0xE0, name_count) || name_count > 256) return;
         std::array<bool, 256> seen{};
+        bool model_changed = false;
         for (std::size_t i = 0; i < draw_count; ++i) {
             std::uint16_t name = 0;
             if (!read(entries + i * 0x1A0 + 0x120, name) || name >= name_count || seen[name]) continue;
@@ -427,11 +455,12 @@ void apply_glass_colours(std::uintptr_t system, std::uintptr_t presentation,
             const auto colour_value = material_parameter(material_override, 3, glass_colour_parameter);
             std::array<float, 4> current{};
             if (!colour_value || !read(colour_value, current) || current != rgba) {
-                set_colour(reinterpret_cast<void*>(model), key, &parameter, rgba.data());
+                model_changed |= set_colour(reinterpret_cast<void*>(model), key, &parameter, rgba.data());
             }
-            if (apply_glass_opacity(slot, opacity)) groups |= group_bit;
+            if (apply_glass_opacity(slot, opacity, model_changed)) groups |= group_bit;
             else failed_groups |= group_bit;
         }
+        if (model_changed) refresh_glass_model(model);
     });
     if (attempted_groups & 1) state.applied = (state.applied & 0xFFFFFFFF00000000ull) | static_cast<unsigned>(colours);
     if (attempted_groups & 2) state.applied = (state.applied & 0xFFFFFFFFull) | (colours & 0xFFFFFFFF00000000ull);
