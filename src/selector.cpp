@@ -209,18 +209,31 @@ bool read_swatch(void* scene, bulbs::Colour& colour) {
     game_function<CurrentSwatch>(current_swatch_rva)(scene, &item);
     if (!item) return false;
 
-    // CarColorData owns the CLiveryColor at +0xB8. Its first RGB triplet
-    // starts at +0x14, as used by the game's own colour conversion routine.
+    // The game checks CLiveryColor's first-channel presence byte before
+    // converting its RGB. None can have a colour object with no active channel.
     std::uintptr_t native = 0;
     bool ok = read(reinterpret_cast<std::uintptr_t>(item) + 0xB8, native);
     colour.reset();
     if (ok && native) {
-        bulbs::Rgb rgb{};
-        ok = read(native + 0x14, rgb);
-        if (ok) colour = rgb;
+        std::uint8_t present = 0;
+        ok = read(native + 0x10, present);
+        if (ok && present) {
+            bulbs::Rgb rgb{};
+            ok = read(native + 0x14, rgb);
+            if (ok) colour = rgb;
+        }
     }
     release_native_item(item);
     return ok;
+}
+
+bool preview_swatch(void* scene) {
+    bulbs::Colour colour;
+    if (!read_swatch(scene, colour)) return false;
+    auto preview = confirmed;
+    (active_group == 0 ? preview.front : preview.rear) = colour;
+    set_beam_preview(active_context, preview_car, preview);
+    return true;
 }
 
 void picker_ready(FH2Context* ctx, void*) {
@@ -235,7 +248,7 @@ void picker_ready(FH2Context* ctx, void*) {
             reinterpret_cast<void*>(preview_car), 1);
         headlights_forced = true;
     }
-    set_beam_preview(context, preview_car, confirmed);
+    if (!preview_swatch(active_picker)) set_beam_preview(context, preview_car, confirmed);
     void* manager = nullptr;
     if (camera_original && read(base + camera_manager_rva, manager) && manager) {
         reinterpret_cast<SetCamera>(camera_original)(manager, tiles[active_group].camera);
@@ -250,14 +263,7 @@ void focus_swatch(void* scene, void* sender) {
     }
     // A native paint preview would modify the wheel. The palette's own
     // selection remains active while the lamp preview consumes it here.
-    if (scene == active_picker) {
-        bulbs::Colour colour;
-        if (!read_swatch(scene, colour)) return;
-        auto preview = confirmed;
-        if (active_group == 0) preview.front = colour;
-        else preview.rear = colour;
-        set_beam_preview(active_context, preview_car, preview);
-    }
+    if (scene == active_picker) preview_swatch(scene);
 }
 
 void confirm_swatch(void* scene) {
